@@ -13,8 +13,10 @@ import { useSkillsStore } from './skillsStore'
 import { useUiStore } from './uiStore'
 import type { TabIntent } from './uiStore'
 import type { RouterChatSelection } from './routerChatStore'
+import type { HarnessEvent } from '../types/harness'
 
-export interface HarnessEvent { seq: number; type: string; data: Record<string, unknown>; created: number }
+export type { HarnessEvent } from '../types/harness'
+
 interface HarnessSession { goalRevision?: number; contractRef?: string | null; longtask?: LongTask | null; id: string; status: string; events: HarnessEvent[]; config?: Record<string, unknown>
   /** Khối `journal` của `GET /sessions/{sid}` — đọc ở `parseJournalPush`, không dùng trực tiếp. */
   journal?: unknown }

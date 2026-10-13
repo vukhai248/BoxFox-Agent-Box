@@ -65,3 +65,11 @@ export interface ModelOption {
   contextWindow?: string
   thinkingLevels?: string[]
 }
+
+/** Durable event contract shared by state, readers and presentation. */
+export interface HarnessEvent {
+  seq: number
+  type: string
+  data: Record<string, unknown>
+  created: number
+}

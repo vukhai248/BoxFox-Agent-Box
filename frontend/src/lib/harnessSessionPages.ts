@@ -1,5 +1,5 @@
 import { agentApi } from './agentApi'
-import type { HarnessEvent } from '../store/harnessChatStore'
+import type { HarnessEvent } from '../types/harness'
 
 export interface HarnessSessionPage {
   events: HarnessEvent[]

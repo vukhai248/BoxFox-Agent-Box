@@ -9,6 +9,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .event_views import event_views
+
 
 class SessionStore:
     def __init__(self, path: Path):
@@ -390,9 +392,9 @@ class SessionStore:
         """
         self.get(sid)
         size = min(int(limit or self.EVENTS_PAGE), self.EVENTS_PAGE)
-        return [{'seq': r['seq'], 'type': r['kind'], 'data': json.loads(r['payload']), 'created': r['created']}
-                for r in self.db.execute('SELECT * FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?',
-                                         (sid, after, size))]
+        rows = self.db.execute('SELECT * FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?',
+                               (sid, after, size))
+        return event_views(rows)
 
     def events_page(self, sid, after=0, limit=None):
         """W7.1 — page plus the cursor a client needs to continue without gaps or duplicates."""
@@ -404,8 +406,7 @@ class SessionStore:
         self.get(sid)
         rows = self.db.execute('SELECT * FROM events WHERE session_id=? ORDER BY seq DESC LIMIT ?',
                                (sid, int(limit))).fetchall()
-        return [{'seq': r['seq'], 'type': r['kind'], 'data': json.loads(r['payload']),
-                 'created': r['created']} for r in reversed(rows)]
+        return event_views(reversed(rows))
 
     def tool_results(self, sid):
         """Every `tool_end` row of a session, unbounded — bằng chứng nguồn không phải một TRANG.
@@ -417,9 +418,9 @@ class SessionStore:
         bằng chứng, và kế hoạch bị từ chối mãi mãi. Đọc cả bảng như `execution_events` làm.
         """
         self.get(sid)
-        return [{'seq': r['seq'], 'type': r['kind'], 'data': json.loads(r['payload']), 'created': r['created']}
-                for r in self.db.execute("SELECT * FROM events WHERE session_id=? AND kind='tool_end' "
-                                         "ORDER BY seq", (sid,))]
+        rows = self.db.execute("SELECT * FROM events WHERE session_id=? AND kind='tool_end' "
+                               "ORDER BY seq", (sid,))
+        return event_views(rows)
 
     def execution_events(self, sid):
         """Internal execution summary, excluding streamed deltas and UI page limits.
@@ -429,9 +430,9 @@ class SessionStore:
         the whole relevant sequence rather than silently dropping the tail.
         """
         self.get(sid)
-        return [{'seq': r['seq'], 'type': r['kind'], 'data': json.loads(r['payload']), 'created': r['created']}
-                for r in self.db.execute("SELECT * FROM events WHERE session_id=? AND kind IN "
-                    "('assistant','turn_end','error','notice','tool_start') ORDER BY seq", (sid,))]
+        rows = self.db.execute("SELECT * FROM events WHERE session_id=? AND kind IN "
+                               "('assistant','turn_end','error','notice','tool_start') ORDER BY seq", (sid,))
+        return event_views(rows)
 
     def list(self, limit=50):
         rows = self.db.execute(

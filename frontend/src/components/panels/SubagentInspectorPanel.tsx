@@ -32,12 +32,13 @@ import {
   Clock,
   Inbox,
 } from 'lucide-react'
-import { useHarnessChatStore, type HarnessEvent } from '../../store/harnessChatStore'
+import { useHarnessChatStore } from '../../store/harnessChatStore'
 import { useAgentStore } from '../../store/agentStore'
 import { useUiStore } from '../../store/uiStore'
 import { MarkdownRenderer } from '../chat/MarkdownRenderer'
 import { appendStreamText } from '../../lib/streamText'
 import { readHarnessSessionPages } from '../../lib/harnessSessionPages'
+import type { HarnessEvent } from '../../types/harness'
 import { useT } from '../../i18n/context'
 import type { TKey, TVars } from '../../i18n/context'
 import {

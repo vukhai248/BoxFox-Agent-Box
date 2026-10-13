@@ -25,7 +25,8 @@ import {
   FolderOpen,
   Crosshair,
 } from 'lucide-react'
-import type { HarnessJournal, HarnessEvent, JournalRow } from '../../store/harnessChatStore'
+import type { HarnessJournal, JournalRow } from '../../store/harnessChatStore'
+import type { HarnessEvent } from '../../types/harness'
 import { useUiStore } from '../../store/uiStore'
 import type { ProviderSnapshot } from '../../types/provider'
 import type { RouterChatSelection } from '../../store/routerChatStore'
