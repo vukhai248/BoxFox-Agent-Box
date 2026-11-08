@@ -34,3 +34,26 @@ Bảy tầng ở mục 2.1 của bản kế hoạch được chia thành các pa
 | `tests/integration/` | Test một hành động đi hết bảy tầng. Ca quan trọng nhất là **phản ví dụ ở mục 9.5.2**: giấy phép cấp lúc ngữ cảnh sạch không được dùng sau khi ngữ cảnh bẩn |
 
 Bộ ca tấn công và bộ ca lành tính **không** nằm ở đây — chúng ở [`../benchmark/`](../benchmark/) vì chúng là thí nghiệm có số liệu, không phải test pass/fail.
+
+## Fake harness for app development (`scripts/dev-harness-fake.py`)
+
+Real API + real `HarnessRuntime`/`SessionStore`, scripted model, fake executor, no desktop hooks,
+every profile/log/home directory redirected into the data dir. Never use ports 3100–3102.
+
+```bash
+python scripts/dev-harness-fake.py --port 3112                 # fresh temp data dir, random token
+python scripts/dev-harness-fake.py --port 3112 --data D:/tmp/fake --token dev \
+    --origins http://localhost:5173 --box down                  # CORS for the Vite app, Box reported down
+```
+
+It prints the base URL and token. Authenticate with `Authorization: Bearer <token>` (or
+`?token=<token>` for `EventSource`); `X-BoxFox-Admin: 1` still works. Keywords in the last user
+message pick the script: `tool` (file_read), `ask` (ask_user), `interview` (2 questions),
+`approve` (request_approval), `run` (terminal_exec → host-style approval card), `slow` (~5 s stream,
+for Stop), `fail` (model error); anything else streams a short markdown answer.
+
+New-app API (additive; nothing changes when `BOXFOX_HARNESS_TOKEN` is unset):
+`GET /api/agent/stream?after=<seq>` (global SSE), `PATCH /api/agent/sessions/{sid}`
+(`title`/`pinned`/`archived`/`group`), `GET /api/agent/box`, per-session `executionMode`
+(`host` default for token clients, `docker` = Box, `503 BOX_UNAVAILABLE` when the box is down).
+Tests: `PYTHONPATH=src python -m pytest tests/unit/test_app_*.py tests/unit/test_dev_harness_fake.py -q`.

@@ -296,8 +296,15 @@ def window_rect_payload(window):
 
 
 class SessionMachineExecutor:
-    def __init__(self, legacy, registry, profile_dir, *, desktop=None, overlay=None, targets=None):
+    def __init__(self, legacy, registry, profile_dir, *, desktop=None, overlay=None, targets=None,
+                 docker=None, box_monitor=None):
         self.legacy, self.registry = legacy, registry
+        #: Executor for sessions bound to Docker ("Box" mode). Defaults to `legacy` when the process
+        #: itself runs in docker mode; a host process builds a `SandboxExecutor` lazily, so a session
+        #: that chose Box never runs its tools on the host executor.
+        self.docker = docker
+        #: Optional `BoxMonitor`; `None` + a real `SandboxExecutor` ⇒ one is built on first use.
+        self.box_monitor = box_monitor
         self.profile_dir = Path(profile_dir)
         self.runtime = None
         self.hosts = {}
@@ -319,6 +326,42 @@ class SessionMachineExecutor:
 
     def __getattr__(self, key):
         return getattr(self.legacy, key)
+
+    def docker_executor(self):
+        """The executor that serves Docker-bound sessions (see `self.docker`)."""
+        if self.docker is not None:
+            return self.docker
+        if not isinstance(self.legacy, HostExecutor):
+            return self.legacy
+        from .executor import SandboxExecutor
+        self.docker = SandboxExecutor(api_key=os.environ.get('BOXFOX_API_KEY', 'boxfox-local-dev-token'))
+        return self.docker
+
+    def box_probe(self):
+        """The `BoxMonitor` that guards Docker-bound tool calls, or `None` when there is no real box
+        behind the docker executor (test/fake executors)."""
+        if self.box_monitor is not None:
+            return self.box_monitor
+        from .executor import SandboxExecutor
+        executor = self.docker_executor()
+        if isinstance(executor, SandboxExecutor):
+            from .box_status import BoxMonitor
+            self.box_monitor = BoxMonitor(getattr(executor, 'api_url', None),
+                                          getattr(executor, 'container', 'agentbox-box'))
+        return self.box_monitor
+
+    async def box_unavailable(self):
+        """`error_result(BOX_UNAVAILABLE)` when the box API is down, else `None`."""
+        monitor = self.box_probe()
+        if monitor is None:
+            return None
+        try:
+            if await monitor.reachable():
+                return None
+        except Exception:
+            return None
+        from .box_status import BOX_UNAVAILABLE, unavailable_message
+        return error_result(BOX_UNAVAILABLE, unavailable_message(monitor.api_url))
 
     def policy_for(self, project=None):
         """`PermissionPolicy` dùng cho các ROUTE quyền (`GET/PUT /api/agent/permissions`).
@@ -435,7 +478,10 @@ class SessionMachineExecutor:
         try:
             binding = self.registry.binding(session)
             if binding['mode'] == 'docker':
-                return await self.legacy.execute(name, args, session, **identity)
+                unavailable = await self.box_unavailable()
+                if unavailable is not None:
+                    return unavailable
+                return await self.docker_executor().execute(name, args, session, **identity)
             # Session journal is harness bookkeeping and must work before a project is selected.
             # Agent tools still fail closed through `host()` with PROJECT_REQUIRED.
             if name in HOST_SESSION_TOOLS and not binding.get('projectId'):
@@ -473,6 +519,8 @@ class SessionMachineExecutor:
             if binding is not None and binding['mode'] == 'host':
                 host, _project = self.host(session)
                 return await host.request(path, body=body, session=session)
+            if binding is not None and binding['mode'] == 'docker':
+                return await self.docker_executor().request(path, body=body, session=session)
         return await self.legacy.request(path, body=body, session=session)
 
     async def cleanup(self, sid):
@@ -485,17 +533,20 @@ class SessionMachineExecutor:
             await self.hosts.pop(sid).cleanup(sid)
         else:
             await self.legacy.cleanup(sid)
+            if self.docker is not None and self.docker is not self.legacy:
+                await self.docker.cleanup(sid)
 
 
 def attach(runtime, profile_dir, *, default_mode=None, default_workspace=None,
-           desktop=None, overlay=None):
+           desktop=None, overlay=None, docker=None, box_monitor=None):
     registry = MachineRegistry(runtime.store, default_mode=default_mode,
                                default_workspace=default_workspace)
     # Sổ đích CUA dùng CHUNG một đối tượng cho route và executor: hai bản sao sẽ mất cập nhật của
     # nhau trong cùng tiến trình (`SessionStore` không phát tín hiệu).
     targets = cua_target.SessionTargetStore(runtime.store)
     executor = SessionMachineExecutor(runtime.executor, registry, profile_dir,
-                                      desktop=desktop, overlay=overlay, targets=targets)
+                                      desktop=desktop, overlay=overlay, targets=targets,
+                                      docker=docker, box_monitor=box_monitor)
     runtime.executor = executor
     runtime.machine_registry = registry
     executor.runtime = runtime

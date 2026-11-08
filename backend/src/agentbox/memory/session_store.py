@@ -304,6 +304,89 @@ class SessionStore:
         self._add_missing_columns('session_steers', {'kind': "TEXT NOT NULL DEFAULT 'steer'"})
         self.db.execute("UPDATE sessions SET status='interrupted' WHERE status IN ('running','awaiting_decision')")
         self.db.commit()
+        # App-facing session metadata (title/pinned/archived/group). A separate additive table:
+        # `CREATE TABLE IF NOT EXISTS` is safe on every existing profile and leaves `sessions` alone.
+        try:
+            self.db.execute('''CREATE TABLE IF NOT EXISTS session_meta (
+                session_id TEXT PRIMARY KEY, title TEXT, pinned INTEGER NOT NULL DEFAULT 0,
+                archived INTEGER NOT NULL DEFAULT 0, grp TEXT, updated REAL NOT NULL)''')
+            self.db.commit()
+        except sqlite3.DatabaseError:
+            pass
+        # In-process change listeners (the global SSE feed). Called as `fn(kind, sid, detail)` from
+        # whatever thread wrote the row; a listener must be cheap and never raise into the writer.
+        self._listeners = []
+
+    # ------------------------------------------------------------------
+    # Change notification (additive; nothing here changes what is stored)
+
+    def add_listener(self, fn):
+        if fn not in self._listeners:
+            self._listeners.append(fn)
+
+    def remove_listener(self, fn):
+        try:
+            self._listeners.remove(fn)
+        except ValueError:
+            pass
+
+    def _notify(self, kind, sid, detail=None):
+        for fn in list(getattr(self, '_listeners', ())):
+            try:
+                fn(kind, sid, detail)
+            except Exception:
+                pass
+
+    def latest_event_seq(self):
+        row = self.db.execute('SELECT MAX(seq) AS seq FROM events').fetchone()
+        return int(row['seq'] or 0) if row else 0
+
+    def events_global(self, after=0, limit=None):
+        """Events of every session after a global `seq`, in commit order, as `(session_id, view)`."""
+        size = min(int(limit or self.EVENTS_PAGE), self.EVENTS_PAGE)
+        rows = self.db.execute('SELECT * FROM events WHERE seq>? ORDER BY seq LIMIT ?',
+                               (int(after or 0), size)).fetchall()
+        return [(row['session_id'], view) for row, view in zip(rows, event_views(rows))]
+
+    # ------------------------------------------------------------------
+    # Session metadata (title/pinned/archived/group)
+
+    def session_meta(self, sid):
+        try:
+            row = self.db.execute('SELECT * FROM session_meta WHERE session_id=?', (sid,)).fetchone()
+        except sqlite3.DatabaseError:
+            row = None
+        if row is None:
+            return {'title': None, 'pinned': False, 'archived': False, 'group': None}
+        return {'title': row['title'], 'pinned': bool(row['pinned']),
+                'archived': bool(row['archived']), 'group': row['grp']}
+
+    def set_session_meta(self, sid, fields):
+        """Merge validated `fields` (title/pinned/archived/group) into the row; returns the result."""
+        self.get(sid)
+        current = self.session_meta(sid)
+        current.update({key: value for key, value in fields.items()
+                        if key in ('title', 'pinned', 'archived', 'group')})
+        with self.db:
+            self.db.execute(
+                'INSERT INTO session_meta(session_id,title,pinned,archived,grp,updated) VALUES(?,?,?,?,?,?) '
+                'ON CONFLICT(session_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,'
+                'archived=excluded.archived,grp=excluded.grp,updated=excluded.updated',
+                (sid, current['title'], int(bool(current['pinned'])), int(bool(current['archived'])),
+                 current['group'], time.time()))
+        self._notify('session', sid, 'meta')
+        return current
+
+    def first_user_text(self, sid):
+        row = self.db.execute("SELECT payload FROM events WHERE session_id=? AND kind='user' "
+                              "ORDER BY seq LIMIT 1", (sid,)).fetchone()
+        if row is None:
+            return None
+        try:
+            text = json.loads(row['payload']).get('text')
+        except (TypeError, ValueError, AttributeError):
+            return None
+        return text if isinstance(text, str) else None
 
     @property
     def history(self):
@@ -339,6 +422,7 @@ class SessionStore:
         with self.db:
             self.db.execute('INSERT INTO sessions(id,parent_id,role,config,updated) VALUES(?,?,?,?,?)',
                             (sid, parent_id, role, json.dumps(config), time.time()))
+        self._notify('session', sid, 'create')
         return self.get(sid)
 
     def get(self, sid):
@@ -354,11 +438,14 @@ class SessionStore:
         with self.db:
             self.db.execute('UPDATE sessions SET messages=?,status=COALESCE(?,status),updated=? WHERE id=?',
                             (json.dumps(messages, ensure_ascii=False), status, time.time(), sid))
+        if status is not None:
+            self._notify('session', sid, 'status')
 
     def update_config(self, sid, config):
         with self.db:
             self.db.execute('UPDATE sessions SET config=?,updated=? WHERE id=?',
                             (json.dumps(config, ensure_ascii=False), time.time(), sid))
+        self._notify('session', sid, 'config')
 
     def all_configs(self):
         """`{session id: config}` của mọi phiên đã lưu, kể cả phiên con.
@@ -380,6 +467,7 @@ class SessionStore:
         with self.db:
             cur = self.db.execute('INSERT INTO events(session_id,kind,payload,created) VALUES(?,?,?,?)',
                                   (sid, kind, json.dumps(payload, ensure_ascii=False), time.time()))
+        self._notify('event', sid, kind)
         return cur.lastrowid
 
     EVENTS_PAGE = 500

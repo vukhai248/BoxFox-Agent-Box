@@ -64,6 +64,8 @@ from ..agent_core.desktop_control import DesktopControl
 from ..sandbox.host_executor import (HostExecutor, approval_options, approval_reason,
                                      approval_verdict)
 from .owner_settings import OwnerSettings
+from . import app_surface
+from .stream import EventHub
 
 
 logger = logging.getLogger('boxfox.harness.api')
@@ -536,11 +538,30 @@ def build_desktop_control(profile_dir, env=None):
 
 
 def create_app(runtime):
+    hub = EventHub(runtime.store)
+
     @web.middleware
     async def boundary(request, handler):
         if request.host not in allowed_hosts():
             return web.json_response({'error': 'Host not allowed'}, status=403)
-        if request.path != '/api/agent/health':
+        # Opt-in token auth for the new app (`BOXFOX_HARNESS_TOKEN`). Unset ⇒ the branch below is
+        # skipped entirely and the Origin/X-BoxFox-Admin check runs exactly as before.
+        token = app_surface.harness_token()
+        token_ok = False
+        if token:
+            origin = request.headers.get('Origin')
+            if origin and origin.rstrip('/') in app_surface.cors_origins():
+                request['boxfox_cors'] = app_surface.cors_headers(origin)
+                if request.method == 'OPTIONS' and request.headers.get('Access-Control-Request-Method'):
+                    return web.Response(status=204)
+            presented = app_surface.presented_token(request)
+            if presented is not None:
+                if not app_surface.token_matches(presented, token):
+                    return web.json_response({'error': 'TOKEN_INVALID: harness token rejected',
+                                              'code': 'TOKEN_INVALID'}, status=401)
+                token_ok = True
+                request['boxfox_auth'] = 'token'
+        if request.path != '/api/agent/health' and not token_ok:
             if request.headers.get('X-BoxFox-Admin') != '1' or request.headers.get('Origin', 'http://localhost:3100') not in allowed_origins():
                 return web.json_response({'error': 'Local administration required'}, status=403)
         try:
@@ -1259,15 +1280,28 @@ def create_app(runtime):
         # nó vẫn chỉ đọc `values['instructions']`, và chỉ dẫn client gửi kèm luôn thắng.
         if not str(value.get('instructions') or '').strip():
             value['instructions'] = owner_directives.for_engine()
+        # Local/Box per session (additive): shorthand `executionMode`/`projectId`, and `host` as the
+        # default for token-authenticated (new app) clients. The old UI path is untouched.
+        title = value.pop('title', None)
+        title_fields = app_surface.validate_meta({'title': title}) if title is not None else None
+        selected_mode = app_surface.apply_machine_selection(request, value, runtime)
+        if selected_mode == 'docker' and request.get('boxfox_auth') == 'token':
+            blocked = await app_surface.box_blocker(runtime)
+            if blocked:
+                raise ApiError(blocked[0], blocked[1], 503)
         from ..sandbox.machine_router import MachineError
         try:
-            return web.json_response(runtime.create(value), status=201)
+            created = runtime.create(value)
         except MachineError as exc:
             raise ApiError(exc.code, str(exc), exc.status) from None
+        if title_fields:
+            runtime.store.set_session_meta(created['id'], title_fields)
+        return web.json_response(app_surface.decorate(runtime, created), status=201)
 
     async def list_sessions(request):
         limit = min(100, max(1, int(request.query.get('limit', '50'))))
-        return web.json_response({'sessions': runtime.store.list(limit)})
+        return web.json_response({'sessions': [app_surface.decorate(runtime, item)
+                                               for item in runtime.store.list(limit)]})
 
     async def research_jobs(request):
         sid = request.query.get('sessionId', '').strip()
@@ -1756,7 +1790,7 @@ def create_app(runtime):
         # W7.1: a session can hold far more than one 500-event page. `hasMore`/`nextAfter` let a
         # client walk the whole log; older clients that ignore them keep today's behaviour.
         page = runtime.store.events_page(sid, int(request.query.get('after', '0')))
-        return web.json_response({k: v for k, v in value.items() if k != 'messages'} |
+        return web.json_response(app_surface.decorate(runtime, {k: v for k, v in value.items() if k != 'messages'}) |
                                  {'events': page['events'], 'hasMore': page['hasMore'],
                                   'nextAfter': page['nextAfter'],
                                   'sessionMetrics': runtime.session_metrics(sid),
@@ -1772,7 +1806,12 @@ def create_app(runtime):
         sid = request.match_info['sid']
         # Check before submitting: `runtime.submit` would raise the same KeyError and the user
         # would get `INTERNAL_ERROR` for what is really a stale session id.
-        known_session(sid)
+        current = known_session(sid)
+        # New-app clients get a clear BOX_UNAVAILABLE before a Docker session starts a turn.
+        if request.get('boxfox_auth') == 'token' and                 app_surface.binding_of(runtime, sid, current.get('config')).get('mode') == 'docker':
+            blocked = await app_surface.box_blocker(runtime)
+            if blocked:
+                raise ApiError(blocked[0], blocked[1], 503)
         result = await runtime.submit(sid, body.get('prompt'), body.get('image'), body.get('route'),
                                       body.get('invocationId'), images=body.get('images'),
                                       attachments=body.get('attachments'))
@@ -2001,6 +2040,7 @@ def create_app(runtime):
             result = surface().deletion_confirm(runtime, sid, body)
         except Exception as exc:
             return surface_error(exc)
+        hub.session_changed(sid)
         return web.json_response(result)
 
     async def session_decisions(request):
@@ -2813,6 +2853,8 @@ def create_app(runtime):
     # DEV-only surface: the system log is host-only and read-only. There is deliberately
     # no write route and no route of the box that reaches it (plan §3.1 + §3.2).
     app.router.add_get('/api/agent/system-log', system_log_view)
+    # Additive surface for the new app: global SSE, session metadata PATCH, Box status.
+    app_surface.register(app, runtime, hub)
     app.on_cleanup.append(close)
     return app
 
