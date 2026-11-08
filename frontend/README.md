@@ -1,5 +1,7 @@
 # Frontend — giao diện web
 
+> **Đóng băng từ 2026-11-09.** Giao diện này đang được thay bằng app mới `D:\create\BoxFox-App` (desktop + web). Không thêm tính năng ở đây; chỉ sửa lỗi chặn nếu thật cần. Thư mục sẽ bị xoá khi checklist ngang bằng trong `D:\create\BoxFox-App\docs\BACKEND-PLAN.md` (Bước 4) đủ và owner duyệt. Xem `../docs/plan/app-backend-2026-11-09.md`.
+
 React + Vite + TypeScript + Tailwind. Đây là **tầng 1** của kiến trúc bảy tầng.
 
 Tài liệu: [`../docs/plan/agent-box-plan.md`](../docs/plan/agent-box-plan.md), **Phần XII**.
