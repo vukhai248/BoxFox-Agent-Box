@@ -21,6 +21,7 @@ from ..sandbox.host_executor import (HostExecutor, approval_options, approval_re
                                      approval_verdict)
 from . import app_surface
 from . import project_workspace
+from . import routes_providers
 from . import (route_context, routes_decisions, routes_desktop, routes_history, routes_permissions,
                routes_plans, routes_research_design, routes_sessions, routes_settings)
 # `ApiError` is what the boundary middleware maps to JSON; `HARNESS_VERSION` is re-exported
@@ -791,9 +792,23 @@ def create_app(runtime):
     # Read-only project workspace for the new app's side pane: read, search, git status/diff.
     if getattr(runtime, 'machine_registry', None) is not None:
         project_workspace.register(app, runtime)
+    # Model providers the harness calls directly (BACKEND-PLAN §2.4; `BOXFOX_MODEL_GATEWAY=direct`).
+    routes_providers.register(app, runtime)
     app.on_cleanup.append(close)
     return app
 
+
+
+def build_model_client(data, env=None):
+    """`(ProviderStore, client)` for `main`: `client` is `None` (runtime builds its RouterClient)
+    when `BOXFOX_MODEL_GATEWAY` is `router` (default), else a `ProviderClient` over the store."""
+    from ..providers import model_gateway
+    from ..providers.client import ProviderClient
+    from ..providers.store import ProviderStore
+    store = ProviderStore(Path(data))
+    if model_gateway(env) == 'direct':
+        return store, ProviderClient(store)
+    return store, None
 
 
 def main():
@@ -818,7 +833,9 @@ def main():
             system_log.write('harness.start.refused', level='error', dataDir=str(data),
                              code=getattr(exc, 'code', 'PROFILE_WRITER_BUSY'), message=str(exc)[:300])
             raise
-    runtime = HarnessRuntime(SessionStore(data / 'sessions.sqlite'), executor)
+    provider_store, model_client = build_model_client(data)
+    runtime = HarnessRuntime(SessionStore(data / 'sessions.sqlite'), executor, model_client)
+    runtime.provider_store = provider_store
     startup_mark('runtime')
     attach_host_approver(runtime)
     # Gắn ở CẢ HAI chế độ: host mode cũng cần `/api/agent/machines/*` (cấu hình folder, cây tệp,

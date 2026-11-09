@@ -161,6 +161,15 @@ EXPECTED_ROUTES = [
     ('GET', '/api/agent/machines/projects/{pid}/git/status'),
     ('HEAD', '/api/agent/machines/projects/{pid}/git/diff'),
     ('GET', '/api/agent/machines/projects/{pid}/git/diff'),
+    # Model providers called directly (`api/routes_providers.py`, BACKEND-PLAN §2.4).
+    ('HEAD', '/api/agent/providers'),
+    ('GET', '/api/agent/providers'),
+    ('POST', '/api/agent/providers'),
+    ('PUT', '/api/agent/providers/default'),
+    ('PATCH', '/api/agent/providers/{provider_id}'),
+    ('DELETE', '/api/agent/providers/{provider_id}'),
+    ('POST', '/api/agent/providers/{provider_id}/test'),
+    ('POST', '/api/agent/providers/{provider_id}/models/refresh'),
 ]
 
 

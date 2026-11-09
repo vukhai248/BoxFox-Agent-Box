@@ -66,3 +66,80 @@ Startup (`start.bat` → `scripts/start.ps1`): Docker is optional. The Box start
 `start.bat -Box` (or `BOXFOX_START_BOX=1`; `-Rebuild` implies it), and the harness runs with
 `BOXFOX_EXECUTION_MODE=host` unless set; sessions pick Box per session and the app can start it.
 Tests: `PYTHONPATH=src python -m pytest tests/unit/test_app_*.py tests/unit/test_dev_harness_fake.py -q`.
+
+## Model providers (direct, no router) — `providers/`, `api/routes_providers.py`
+
+`BOXFOX_MODEL_GATEWAY=direct` makes `server.main()` inject `ProviderClient(ProviderStore(data))`
+into `HarnessRuntime`: turns call the provider APIs directly. `router` (default) keeps the old
+`RouterClient` (Node router on :3101). The provider routes below work in both modes (in router mode
+they only manage the store). Protocols: OpenAI Chat Completions (OpenAI, Gemini via Google's
+OpenAI-compatible endpoint, DeepSeek, OpenRouter, xAI, Mistral, Groq, Ollama, Custom) and Anthropic
+Messages; both streamed (SSE).
+
+Set the environment before launching the harness (PowerShell: `$env:BOXFOX_MODEL_GATEWAY='direct'`).
+Select a provider/model with `PUT /api/agent/providers/default`, or pass a route on each turn.
+
+Storage (`BOXFOX_AGENT_DATA_DIR`, default `%LOCALAPPDATA%/BoxFox/harness`): `providers.json` (no secrets)
+and `provider-secrets.dpapi` (Windows DPAPI,
+current user) or `provider-secrets.json` (mode 0600 elsewhere). Keys are never returned, logged or
+echoed in errors (`hasKey` + `keyHint` = last 4 characters, only for keys of 12+ characters).
+
+Routes (auth like every app route: token, or `X-BoxFox-Admin` + allowed Origin). Errors are
+`{"error": "CODE: message", "code": "CODE"}` with 400/404 (`PROVIDER_INVALID`, `PROVIDER_TYPE_UNKNOWN`,
+`PROVIDER_KEY_REQUIRED`, `PROVIDER_NOT_FOUND`, `PROVIDER_DEFAULT_INVALID`,
+`THINKING_LEVEL_UNSUPPORTED`, `REQUEST_INVALID`).
+
+- `GET /api/agent/providers` →
+  `{"gateway": "direct"|"router", "types": [Type], "providers": [Provider], "default": Default|null}`
+  - `Type`: `{"id", "name", "protocol": "openai"|"anthropic", "defaultBaseUrl", "needsKey",
+    "baseUrlEditable", "docsUrl", "keysUrl", "listModels", "reasoning"}` (`reasoning` = text or null)
+  - `Provider`: `{"id": "openai-1a2b3c", "typeId", "typeName", "protocol", "name", "baseUrl", "enabled",
+    "hasKey", "keyHint": "WXYZ"|null, "needsKey", "models": [Model], "status": "untested"|"ok"|"error",
+    "error": string|null, "lastTestedAt", "createdAt", "updatedAt"}`
+  - `Model`: `{"id", "name", "source": "manual"|"discovered", "contextWindow"?, "contextWindowSource"?,
+    "maxOutputTokens"?, "thinkingLevels": ["low","medium","high"]|[], "thinkingType":
+    "effort"|"budget"|"fixed"|"none"}`
+  - `Default`: `{"providerId", "modelId", "thinkingLevel"?}`
+- `POST /api/agent/providers` `{"typeId", "apiKey"?, "name"?, "baseUrl"?, "enabled"?, "models"?:
+  ["id" | {"id", "name"?, "contextWindow"?}]}` → `201 {"provider": Provider}`. `apiKey` is required
+  for every type except `ollama` and `custom`; `baseUrl` is required for `custom`.
+- `PATCH /api/agent/providers/{id}` `{"name"?, "baseUrl"?, "apiKey"? (string sets, null/"" clears),
+  "enabled"?, "models"? (replaces the list)}` → `{"provider", "default"}`. Changing key or URL resets
+  `status` to `untested`; removing the default model clears the default.
+- `DELETE /api/agent/providers/{id}` → `{"deleted": id, "default": Default|null}`.
+- `POST /api/agent/providers/{id}/test` → `200 {"ok": bool, "method": "models"|"completion",
+  "latencyMs", "modelCount"?, "error"?: {"code", "message", "status"?}, "provider"}`. Calls
+  `GET {base}/models`; if that answers 404/405 and models are listed, sends a tiny completion.
+- `POST /api/agent/providers/{id}/models/refresh` → `{"provider", "added": [ids], "removed": [ids],
+  "default"}`; discovered models replace the old discovered ones, manual models and manual context
+  windows stay. Upstream failure → `502 {"code": "PROVIDER_REFRESH_FAILED", "error", "cause":
+  {"code", "message", "status"?}, "provider"}`.
+- `PUT /api/agent/providers/default` `{"providerId", "modelId", "thinkingLevel"?}` → `{"default"}`;
+  `{}` or `null` clears it.
+
+Turn routes: `{"providerId": <provider id>, "modelId", "thinkingLevel"?}` (or `connectionId` = the
+same id; `model: "<providerId>/<modelId>"` or a bare model id also resolve). An empty route uses the
+default model (and its `thinkingLevel`). Aliases are refused (`PROVIDER_ROUTE_UNSUPPORTED`).
+
+Reasoning (table-driven, `providers/types.py`; other models publish no levels):
+
+| Type | Models | Levels | Request parameter |
+|---|---|---|---|
+| openai | `o1`…`o9*`, `gpt-5*` | low/medium/high | `reasoning_effort` (+ `max_completion_tokens`) |
+| anthropic | Claude 3.7 / legacy Claude 4 | low/medium/high | `thinking.budget_tokens` 2048/8192/24576 (added to `max_tokens`) |
+| anthropic | Opus/Sonnet 4.6; documented Opus 4.7/4.8 and Claude 5 models | low/medium/high/max (also xhigh on newer models) | `thinking.type: adaptive` + `output_config.effort` |
+| gemini | `gemini-2.5*`, `gemini-3*` | low/medium/high; original Gemini 3 Pro: low/high | `reasoning_effort` (OpenAI compat) |
+| deepseek | `deepseek-reasoner` | — (always reasons) | none |
+| openrouter | catalog lists `reasoning` in `supported_parameters` | low/medium/high | `reasoning: {effort}` |
+| xai | `grok-3-mini*` | low/high | `reasoning_effort` |
+| groq | `openai/gpt-oss*` | low/medium/high | `reasoning_effort` |
+| mistral, ollama, custom | — | — | none |
+
+Reasoning mappings follow the [Anthropic thinking documentation](https://platform.claude.com/docs/en/build-with-claude/extended-thinking)
+and [Google's OpenAI compatibility documentation](https://ai.google.dev/gemini-api/docs/openai).
+
+Fake harness: `python scripts/dev-harness-fake.py --port 3152 --model direct --fake-upstream 3153`
+runs turns through `ProviderClient`; add `{"typeId":"custom","baseUrl":"http://127.0.0.1:3153/v1",
+"apiKey":"any-key"}`, test, refresh (`fake-chat`, `fake-reasoner`), set the default. Upstream
+keywords: `tool` (a `file_read` call), `fail429` (429 + `Retry-After: 1`).
+Tests: `PYTHONPATH=src python -m pytest tests/unit/test_providers_*.py -q`.

@@ -8,6 +8,12 @@ desktop control/input hooks are off, and no router or provider is ever called.
     python scripts/dev-harness-fake.py --port 3112 [--data <dir>] [--token <t> | --no-token]
                                        [--origins http://localhost:5173,...]
                                        [--box up|down|no-docker] [--box-delay 1.0]
+                                       [--model scripted|direct] [--fake-upstream 3153]
+
+Provider routes (`/api/agent/providers*`) always work and store into `<data>/profile`.
+`--fake-upstream PORT` serves a fake OpenAI-compatible API on `http://127.0.0.1:PORT/v1` (any
+non-empty key) for `test`/`models/refresh`; `--model direct` runs turns through the real
+`ProviderClient` (add a `custom` provider pointing at the fake upstream and set it as default).
 
 On start it prints the base URL and the token. Clients authenticate with
 `Authorization: Bearer <token>` (or `?token=<token>` for EventSource); the old
@@ -515,11 +521,19 @@ def fake_box_controller(monitor, delay=1.0, daemon=True):
     return ctrl
 
 
-def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True):
-    """Build `(app, runtime)`; importable by tests (`importlib` on this file)."""
+def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True, gateway='scripted',
+          provider_transport=None):
+    """Build `(app, runtime)`; importable by tests (`importlib` on this file).
+
+    `gateway='direct'` replaces the scripted model with the real `ProviderClient` over the provider
+    store in `<data>/profile` (point a custom provider at `--fake-upstream` to use it without a key).
+    `provider_transport` (an `httpx` transport) is for tests: provider calls never leave the process.
+    """
     from agentbox.agent_core.runtime import HarnessRuntime
     from agentbox.api.server import create_app
     from agentbox.memory.session_store import SessionStore
+    from agentbox.providers.client import ProviderClient
+    from agentbox.providers.store import ProviderStore
     from agentbox.sandbox.machine_router import MachineError, attach
 
     profile = data / 'profile'
@@ -527,7 +541,12 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
     workspace.mkdir(parents=True, exist_ok=True)
     (workspace / 'README.md').write_text('# Fake workspace\n', encoding='utf-8')
     executor = FakeExecutor()
+    providers = ProviderStore(profile)
+    if model is None and gateway == 'direct':
+        model = ProviderClient(providers, transport=provider_transport, trust_env=False)
     runtime = HarnessRuntime(SessionStore(profile / 'sessions.sqlite'), executor, model or ScriptedModel())
+    runtime.provider_store = providers
+    runtime.provider_transport = provider_transport
     executor.runtime = runtime
     box_monitor = FakeBoxMonitor(box_up)
     runtime.box_controller = fake_box_controller(box_monitor, delay=box_delay, daemon=docker_running)
@@ -556,6 +575,98 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
     return create_app(runtime), runtime
 
 
+# ---- fake OpenAI-compatible upstream -------------------------------------------------------------
+
+FAKE_UPSTREAM_MODELS = [{'id': 'fake-chat', 'object': 'model', 'owned_by': 'boxfox-fake', 'context_window': 32000},
+                        {'id': 'fake-reasoner', 'object': 'model', 'owned_by': 'boxfox-fake',
+                         'context_window': 64000}]
+
+
+def fake_upstream_app(key=None, requests=None):
+    """A tiny OpenAI-compatible server (`/v1/models`, streamed `/v1/chat/completions`).
+
+    Any bearer token is accepted unless `key` is set; no token (or the wrong one) answers 401.
+    Prompt keywords: `tool` -> a `file_read` tool call (then an answer once the result is in),
+    `fail429` -> 429 with `Retry-After: 1`, otherwise reasoning + an echo answer. The `requests`
+    list (when given) collects the request bodies (tests).
+    """
+    from aiohttp import web
+    seen = [] if requests is None else requests
+
+    def authorized(request):
+        header = request.headers.get('Authorization') or ''
+        if not header.startswith('Bearer ') or not header[7:].strip():
+            return False
+        return key is None or header[7:].strip() == key
+
+    def unauthorized():
+        return web.json_response({'error': {'message': 'Incorrect API key provided (fake upstream)',
+                                            'type': 'invalid_request_error', 'code': 'invalid_api_key'}},
+                                 status=401)
+
+    async def models(request):
+        if not authorized(request):
+            return unauthorized()
+        return web.json_response({'object': 'list', 'data': FAKE_UPSTREAM_MODELS})
+
+    async def chat(request):
+        if not authorized(request):
+            return unauthorized()
+        body = await request.json()
+        seen.append(body)
+        messages = body.get('messages') or []
+        last = messages[-1] if messages else {}
+        prompt = next((_text(m.get('content')) for m in reversed(messages) if m.get('role') == 'user'), '')
+        if 'fail429' in prompt.lower():
+            return web.json_response({'error': {'message': 'Rate limit reached (fake upstream)',
+                                                'type': 'rate_limit_error'}},
+                                     status=429, headers={'Retry-After': '1'})
+        model = body.get('model') or 'fake-chat'
+        chunks, finish = [], 'stop'
+        if last.get('role') == 'tool':
+            answer = 'Fake upstream read the tool result: ' + _text(last.get('content'))[:120]
+            reasoning = 'The tool answered; summarizing.'
+        elif re.search(r'\btool\b', prompt.lower()):
+            reasoning, answer, finish = 'I should read the README.', '', 'tool_calls'
+            chunks.append({'tool_calls': [{'index': 0, 'id': 'call_up1', 'type': 'function',
+                                           'function': {'name': 'file_read', 'arguments': ''}}]})
+            chunks.append({'tool_calls': [{'index': 0, 'function': {'arguments': '{"path": '}}]})
+            chunks.append({'tool_calls': [{'index': 0, 'function': {'arguments': '"README.md"}'}}]})
+        else:
+            effort = body.get('reasoning_effort')
+            reasoning = 'Thinking on the fake upstream' + (f' (effort {effort})' if effort else '') + '.'
+            answer = f'Fake upstream ({model}) answer to: {prompt[:80]}'
+        response = web.StreamResponse(headers={'Content-Type': 'text/event-stream'})
+        await response.prepare(request)
+
+        async def send(delta, finish_reason=None, **extra):
+            chunk = {'id': 'chatcmpl-fake', 'object': 'chat.completion.chunk', 'model': model,
+                     'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish_reason}], **extra}
+            await response.write(('data: ' + json.dumps(chunk) + '\n\n').encode('utf-8'))
+
+        await send({'role': 'assistant'})
+        for piece in re.findall(r'.{1,12}', reasoning):
+            await send({'reasoning_content': piece})
+        for piece in re.findall(r'.{1,12}', answer, re.DOTALL):
+            await send({'content': piece})
+        for delta in chunks:
+            await send(delta)
+        await send({}, finish)
+        if (body.get('stream_options') or {}).get('include_usage'):
+            usage = {'prompt_tokens': 21, 'completion_tokens': max(1, len(answer) // 4), 'total_tokens': 0}
+            usage['total_tokens'] = usage['prompt_tokens'] + usage['completion_tokens']
+            await response.write(('data: ' + json.dumps({'id': 'chatcmpl-fake', 'choices': [],
+                                                         'usage': usage}) + '\n\n').encode('utf-8'))
+        await response.write(b'data: [DONE]\n\n')
+        await response.write_eof()
+        return response
+
+    app = web.Application()
+    app.router.add_get('/v1/models', models)
+    app.router.add_post('/v1/chat/completions', chat)
+    return app
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--port', type=int, default=3112)
@@ -571,8 +682,14 @@ def main(argv=None):
                              'with 503 BOX_UNAVAILABLE "Docker is not running"')
     parser.add_argument('--box-delay', type=float, default=1.0,
                         help='seconds a fake Box start/stop takes (default 1)')
+    parser.add_argument('--model', choices=('scripted', 'direct'), default='scripted',
+                        help='scripted (default) = keyword-driven fake model; direct = the real '
+                             'ProviderClient over the providers configured in this data dir')
+    parser.add_argument('--fake-upstream', type=int, default=None, metavar='PORT',
+                        help='also serve a fake OpenAI-compatible upstream on 127.0.0.1:PORT '
+                             '(base URL http://127.0.0.1:PORT/v1, any non-empty key)')
     args = parser.parse_args(argv)
-    if args.port in (3100, 3101, 3102):
+    if args.port in (3100, 3101, 3102) or args.fake_upstream in (3100, 3101, 3102):
         parser.error('refusing to bind a port of the real stack; use e.g. 3112')
     data = (args.data or Path(tempfile.mkdtemp(prefix='boxfox-fake-harness-'))).resolve()
     data.mkdir(parents=True, exist_ok=True)
@@ -582,11 +699,29 @@ def main(argv=None):
     from aiohttp import web
 
     app, _runtime = build(data, box_up=args.box == 'up', box_delay=args.box_delay,
-                          docker_running=args.box != 'no-docker')
+                          docker_running=args.box != 'no-docker', gateway=args.model)
+    if args.fake_upstream:
+        upstream_runner = []
+
+        async def start_upstream(_app):
+            runner = web.AppRunner(fake_upstream_app())
+            await runner.setup()
+            await web.TCPSite(runner, '127.0.0.1', args.fake_upstream).start()
+            upstream_runner.append(runner)
+
+        async def stop_upstream(_app):
+            for runner in upstream_runner:
+                await runner.cleanup()
+
+        app.on_startup.append(start_upstream)
+        app.on_cleanup.append(stop_upstream)
     base = f'http://127.0.0.1:{args.port}'
     print(f'[fake-harness] base URL: {base}/api/agent', flush=True)
     print(f'[fake-harness] token: {token or "(none; use X-BoxFox-Admin: 1)"}', flush=True)
     print(f'[fake-harness] data dir: {data}', flush=True)
+    print(f'[fake-harness] model: {args.model}', flush=True)
+    if args.fake_upstream:
+        print(f'[fake-harness] fake upstream: http://127.0.0.1:{args.fake_upstream}/v1', flush=True)
     web.run_app(app, host='127.0.0.1', port=args.port, print=None)
 
 
