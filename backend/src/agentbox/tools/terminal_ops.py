@@ -15,6 +15,18 @@ from typing import Any, Dict, List, Optional
 
 from .base import BaseTool, RiskTier, SmartTruncator, ToolContext, ToolResult
 
+#: Harness secrets an agent command must never inherit: the app's harness token would let any
+#: command the agent runs drive the harness API (and approve its own requests).
+PRIVATE_ENV = ('BOXFOX_HARNESS_TOKEN', 'BOXFOX_API_KEY')
+
+
+def agent_env(extra=None):
+    """Environment for an agent-run child process: `os.environ` minus `PRIVATE_ENV`, plus `extra`."""
+    env = {key: value for key, value in os.environ.items() if key not in PRIVATE_ENV}
+    if extra:
+        env.update(extra)
+    return env
+
 # Global manager for background processes
 _BACKGROUND_TASKS: Dict[str, Dict[str, Any]] = {}
 
@@ -59,8 +71,7 @@ class TerminalExecTool(BaseTool):
         except PermissionError as pe:
             return ToolResult(content="", error=str(pe), is_error=True)
 
-        env = os.environ.copy()
-        env.update(context.env)
+        env = agent_env(context.env)
 
         is_win = sys.platform == "win32"
         shell_cmd = ["powershell", "-NoProfile", "-Command", cmd] if is_win else ["bash", "-c", cmd]
@@ -155,6 +166,7 @@ class TerminalSpawnBackgroundTool(BaseTool):
             proc = await asyncio.create_subprocess_exec(
                 *shell_cmd,
                 cwd=str(work_dir),
+                env=agent_env(),
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -353,6 +365,7 @@ class ExecuteCodeTool(BaseTool):
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=str(context.workspace_dir),
+                env=agent_env(),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )

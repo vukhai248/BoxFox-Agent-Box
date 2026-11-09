@@ -367,13 +367,23 @@ class SessionStore:
         current = self.session_meta(sid)
         current.update({key: value for key, value in fields.items()
                         if key in ('title', 'pinned', 'archived', 'group')})
-        with self.db:
-            self.db.execute(
-                'INSERT INTO session_meta(session_id,title,pinned,archived,grp,updated) VALUES(?,?,?,?,?,?) '
-                'ON CONFLICT(session_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,'
-                'archived=excluded.archived,grp=excluded.grp,updated=excluded.updated',
-                (sid, current['title'], int(bool(current['pinned'])), int(bool(current['archived'])),
-                 current['group'], time.time()))
+        try:
+            with self.db:
+                self.db.execute(
+                    'INSERT INTO session_meta(session_id,title,pinned,archived,grp,updated) VALUES(?,?,?,?,?,?) '
+                    'ON CONFLICT(session_id) DO UPDATE SET title=excluded.title,pinned=excluded.pinned,'
+                    'archived=excluded.archived,grp=excluded.grp,updated=excluded.updated',
+                    (sid, current['title'], int(bool(current['pinned'])), int(bool(current['archived'])),
+                     current['group'], time.time()))
+        except sqlite3.OperationalError as exc:
+            # The table is created best-effort at open (a read-only or damaged profile may lack it):
+            # report a coded error instead of a bare 500.
+            if 'no such table' not in str(exc):
+                raise
+            error = ValueError('SESSION_META_UNAVAILABLE: session metadata cannot be saved in this profile '
+                               '(the session_meta table is missing)')
+            error.code, error.status = 'SESSION_META_UNAVAILABLE', 503
+            raise error from None
         self._notify('session', sid, 'meta')
         return current
 

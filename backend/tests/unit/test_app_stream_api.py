@@ -125,3 +125,44 @@ def test_app_shutdown_closes_open_streams(tmp_path):
             response.close()
 
     asyncio.run(main())
+
+
+def test_resume_cursor_is_the_furthest_of_after_and_last_event_id(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        await client.post(f'/api/agent/sessions/{sid}/turns', json={'prompt': 'one'}, headers=ADMIN)
+        await wait_idle(runtime, sid)
+        seqs = [e['seq'] for e in runtime.store.events(sid)]
+        middle = seqs[len(seqs) // 2]
+        expected = [s for s in seqs if s > middle]
+        got = []
+        # An EventSource reconnect keeps its original `?after=0` URL but sends the real Last-Event-ID.
+        for query, header in ((0, middle), (middle, 0), (middle, None)):
+            headers = dict(ADMIN)
+            if header is not None:
+                headers['Last-Event-ID'] = str(header)
+            async with client.get(f'/api/agent/stream?after={query}', headers=headers) as response:
+                frames = await read_sse(response, lambda fs: any(f.get('id') == seqs[-1] for f in fs))
+                got.append([f['id'] for f in events_of(frames)])
+        bad = await client.get('/api/agent/stream?after=0', headers={**ADMIN, 'Last-Event-ID': 'x'})
+        return expected, got, bad.status
+
+    expected, got, bad = run_fake(tmp_path, scenario)
+    assert got == [expected, expected, expected]
+    assert bad == 400
+
+
+def test_events_are_flushed_before_session_items_in_one_wake_up(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        async with client.get('/api/agent/stream', headers=ADMIN) as response:
+            await read_sse(response, lambda fs: any(f.get('comment') == 'connected' for f in fs))
+            # One synchronous write on the loop: marks the session dirty AND adds an event.
+            runtime.store.emit(sid, 'user', {'text': 'ordered title'})
+            frames = await read_sse(response, lambda fs: bool(events_of(fs)) and any(
+                (f.get('data') or {}).get('kind') == 'session' for f in fs), timeout=5)
+        kinds = [(f.get('data') or {}).get('kind') for f in frames if f.get('data')]
+        return kinds
+
+    kinds = run_fake(tmp_path, scenario)
+    assert kinds.index('event') < kinds.index('session'), kinds

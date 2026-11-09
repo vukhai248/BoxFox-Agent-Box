@@ -1,4 +1,4 @@
-"""Read-only workspace routes of a registered project folder, for the new app's side pane.
+r"""Read-only workspace routes of a registered project folder, for the new app's side pane.
 
 Additive to the existing `/api/agent/machines/projects/{pid}/{files|file}` routes
 (`sandbox/machine_router.py`):
@@ -9,9 +9,20 @@ Additive to the existing `/api/agent/machines/projects/{pid}/{files|file}` route
 * `GET .../git/diff?staged=&path=` unified diff (working tree or index), untracked files included.
 
 Everything is read-only, confined to the project folder (symlinks that leave it are skipped),
-size- and time-bounded, and behind the same auth middleware as every other route. Git runs with
-`GIT_OPTIONAL_LOCKS=0` (no index refresh writes), without external diff drivers, textconv or
-fsmonitor hooks, so reading a folder never runs code from that folder's git config.
+size- and time-bounded, and behind the same auth middleware as every other route. Paths are
+checked lexically before any file-system call, so a UNC or device path (`\\host\share`, `\\?\`,
+`\\.\`) is refused without Windows ever opening an SMB connection for it.
+
+Git hardening (a project folder's `.git/config` and `.gitattributes` are untrusted input): every
+git call runs with `GIT_OPTIONAL_LOCKS=0` (no index refresh writes) and `git -c` overrides that
+switch off every config-driven way to run a program: fsmonitor hooks, external diff
+(`diff.external`, `--no-ext-diff`, `GIT_EXTERNAL_DIFF`), textconv (`--no-textconv`), the pager,
+hooks (`core.hooksPath` -> the null device), credential helpers and askpass, any transport
+(`protocol.allow=never` + `GIT_NO_LAZY_FETCH`, so a partial clone never fetches a missing blob
+through ssh or a remote helper), and every clean/smudge/process filter driver defined in any
+config scope (`filter_overrides`: each `filter.<name>` is blanked and made non-required, so
+`git status`/`git diff` hash the raw file instead of piping it through the driver). Side effect:
+a file under a filter (git-lfs, for example) is compared as its raw working-tree bytes.
 
 Host projects only: the Box (Docker) workspace has its own file API inside the box.
 """
@@ -50,8 +61,12 @@ DIFF_MAX_CHARS = 2 * 1024 * 1024
 DIFF_UNTRACKED_MAX_FILES = 100
 DIFF_UNTRACKED_MAX_BYTES = 256 * 1024
 
-#: `git -c` overrides: never run fsmonitor hooks of the inspected repository.
-GIT_SAFE_CONFIG = ('-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', '-c', 'color.ui=false')
+#: `git -c` overrides that stop the inspected repository's config from running programs (see the
+#: module docstring); filter drivers are blanked per name by `filter_overrides`.
+GIT_SAFE_CONFIG = ('-c', 'core.fsmonitor=false', '-c', f'core.hooksPath={os.devnull}',
+                   '-c', 'core.pager=cat', '-c', 'diff.external=', '-c', 'credential.helper=',
+                   '-c', 'core.askPass=', '-c', 'protocol.allow=never',
+                   '-c', 'core.quotepath=false', '-c', 'color.ui=false')
 CONFLICT_CODES = frozenset({'DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'})
 
 
@@ -92,9 +107,15 @@ def confine(root, value, *, required=True):
         return root
     if any(ord(char) < 32 for char in text):
         raise WorkspaceError('PATH_INVALID', 'path has control characters')
+    # Lexical checks BEFORE any file-system call: resolving a UNC or device path would make
+    # Windows open an SMB connection (and offer NTLM credentials) to whatever host it names.
+    if text[:2] in ('\\\\', '//', '\\/', '/\\'):
+        raise WorkspaceError('PATH_OUTSIDE_PROJECT', 'UNC and device paths are not allowed', 403)
     candidate = Path(text)
     if not candidate.is_absolute():
         candidate = root / text.lstrip('/\\')
+    if not lexically_inside(root, candidate):
+        raise WorkspaceError('PATH_OUTSIDE_PROJECT', 'path is outside the project folder', 403)
     try:
         resolved = candidate.resolve()
     except OSError as exc:
@@ -102,6 +123,16 @@ def confine(root, value, *, required=True):
     if resolved != root and not resolved.is_relative_to(root):
         raise WorkspaceError('PATH_OUTSIDE_PROJECT', 'path is outside the project folder', 403)
     return resolved
+
+
+def lexically_inside(root, candidate):
+    """`candidate` is `root` or below it after `..` folding, decided without file-system access."""
+    text = os.path.normpath(str(candidate))
+    if text.startswith(('\\\\', '//')) or Path(text).drive.startswith(('\\', '/')):
+        return False
+    base = os.path.normcase(os.path.normpath(str(root)))
+    here = os.path.normcase(text)
+    return here == base or here.startswith(base.rstrip('\\/') + os.sep)
 
 
 def relative(root, path):
@@ -141,16 +172,50 @@ def read_file(root, value, max_bytes):
 def git_env():
     env = dict(os.environ)
     env.update({'GIT_OPTIONAL_LOCKS': '0', 'GIT_TERMINAL_PROMPT': '0', 'GIT_PAGER': 'cat',
-                'PAGER': 'cat', 'GIT_EXTERNAL_DIFF': ''})
+                'PAGER': 'cat', 'GIT_EXTERNAL_DIFF': '', 'GIT_NO_LAZY_FETCH': '1',
+                'GIT_ASKPASS': '', 'SSH_ASKPASS': ''})
+    env.pop('BOXFOX_HARNESS_TOKEN', None)
     env.pop('GIT_DIR', None)
     env.pop('GIT_WORK_TREE', None)
     return env
 
 
+def filter_overrides(root, timeout=GIT_TIMEOUT_SEC):
+    """`-c` pairs that blank every clean/smudge/process filter driver configured for `root`.
+
+    Lists `filter.<name>.*` keys of every config scope (includes resolved) with
+    `git config --name-only --get-regexp`. No output, a non-zero exit (nothing configured, not a
+    repository) or a missing git all mean "no drivers". Reading config runs no program.
+    """
+    try:
+        completed = subprocess.run(['git', *GIT_SAFE_CONFIG, 'config', '--name-only', '--get-regexp', r'^filter\.'],
+                                   cwd=str(root), env=git_env(), stdin=subprocess.DEVNULL,
+                                   capture_output=True, timeout=timeout,
+                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if completed.returncode != 0:
+        return []
+    names = []
+    for line in completed.stdout.decode('utf-8', 'replace').splitlines():
+        key = line.strip()
+        if key[:7].lower() != 'filter.' or '.' not in key[7:]:
+            continue
+        name = key[7:].rsplit('.', 1)[0]
+        if name and name not in names:
+            names.append(name)
+    overrides = []
+    for name in names:
+        overrides += ['-c', f'filter.{name}.clean=', '-c', f'filter.{name}.smudge=',
+                      '-c', f'filter.{name}.process=', '-c', f'filter.{name}.required=false']
+    return overrides
+
+
 def run_git(root, *args, timeout=GIT_TIMEOUT_SEC):
     """`(returncode, stdout bytes, stderr text)`; `WorkspaceError` when git is missing or hangs."""
     try:
-        completed = subprocess.run(['git', *GIT_SAFE_CONFIG, *args], cwd=str(root), env=git_env(),
+        command = ['git', *GIT_SAFE_CONFIG, *filter_overrides(root, timeout), *args]
+        completed = subprocess.run(command, cwd=str(root), env=git_env(),
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except FileNotFoundError:

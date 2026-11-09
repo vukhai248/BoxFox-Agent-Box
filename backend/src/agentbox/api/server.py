@@ -426,6 +426,11 @@ def create_app(runtime):
                                               'code': 'TOKEN_INVALID'}, status=401)
                 token_ok = True
                 request['boxfox_auth'] = 'token'
+            elif request.path != '/api/agent/health' and app_surface.token_only_origin(origin):
+                # A page served from the new app's origin must authenticate with the token; the
+                # local-admin header below would otherwise admit it (that origin is also allowed).
+                return web.json_response({'error': 'TOKEN_REQUIRED: this origin must present the harness token',
+                                          'code': 'TOKEN_REQUIRED'}, status=401)
         if request.path != '/api/agent/health' and not token_ok:
             if request.headers.get('X-BoxFox-Admin') != '1' or request.headers.get('Origin', 'http://localhost:3100') not in allowed_origins():
                 return web.json_response({'error': 'Local administration required'}, status=403)

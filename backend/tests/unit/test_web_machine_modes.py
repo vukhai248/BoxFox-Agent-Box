@@ -262,16 +262,16 @@ def test_host_process_bootstraps_host_configuration_and_workspace(tmp_path):
     store.close()
 
 
-def test_host_process_refuses_to_switch_to_docker(tmp_path):
-    """Tiến trình host không có box nào: nhận `docker` sẽ tạo phiên nói Docker mà chạy trên máy thật."""
+def test_host_process_accepts_docker_and_binds_new_sessions_to_the_box(tmp_path):
+    """A host process now serves Docker ("Box") sessions with its own docker executor, so the saved
+    machine mode may be `docker` (the old UI's Docker choice); new sessions then bind to the box."""
     store = SessionStore(tmp_path / 'sessions.sqlite')
     registry = MachineRegistry(store, default_mode='host', default_workspace=tmp_path / 'ws')
 
-    with pytest.raises(MachineError) as caught:
-        registry.update({'revision': registry.state()['revision'], 'mode': 'docker'})
+    state = registry.update({'revision': registry.state()['revision'], 'mode': 'docker'})
 
-    assert caught.value.code == 'MACHINE_MODE_UNAVAILABLE'
-    assert registry.state()['mode'] == 'host'
+    assert state['mode'] == 'docker' and state['processMode'] == 'host' and state['projectId'] is None
+    assert registry.new_binding({})['mode'] == 'docker'
     store.close()
 
 

@@ -121,4 +121,47 @@ def test_cors_only_for_listed_origins_when_token_set(tmp_path, with_token):
     assert r['foreign_cors'] is None and r['foreign'] == 403
     assert r['ok'] == 200 and r['ok_cors'] == UI
     # Errors still carry CORS so the browser can read the status.
-    assert r['denied'] == 403 and r['denied_cors'] == UI
+    assert r['denied'] == 401 and r['denied_cors'] == UI
+
+
+def test_cors_origin_needs_the_token_and_never_gets_the_admin_header(tmp_path, with_token, monkeypatch):
+    monkeypatch.setenv('BOXFOX_UI_ORIGINS', UI + ',http://localhost:3100')
+
+    async def scenario(client, runtime):
+        preflight = await client.options('/api/agent/sessions', headers={
+            **HOST, 'Origin': UI, 'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'x-boxfox-admin'})
+        # The admin header must not admit a page served from the new app's (CORS) origin.
+        admin_from_ui = await client.get('/api/agent/sessions', headers={**ADMIN, 'Origin': UI})
+        admin_from_ui_slash = await client.get('/api/agent/sessions', headers={**ADMIN, 'Origin': UI + '/'})
+        token_from_ui = await client.get('/api/agent/sessions', headers={
+            **HOST, 'Origin': UI, 'Authorization': 'Bearer s3cret-token'})
+        health_from_ui = await client.get('/api/agent/health', headers={**HOST, 'Origin': UI})
+        # The old UI on :3100 keeps the old rule even when listed in BOXFOX_UI_ORIGINS.
+        old_ui = await client.get('/api/agent/sessions', headers={**ADMIN, 'Origin': 'http://localhost:3100'})
+        old_ui_127 = await client.get('/api/agent/sessions', headers={**ADMIN, 'Origin': 'http://127.0.0.1:3100'})
+        no_origin = await client.get('/api/agent/sessions', headers=ADMIN)
+        return {
+            'allow_headers': preflight.headers.get('Access-Control-Allow-Headers', ''),
+            'admin_from_ui': admin_from_ui.status, 'admin_body': await admin_from_ui.json(),
+            'admin_from_ui_slash': admin_from_ui_slash.status,
+            'token_from_ui': token_from_ui.status, 'health_from_ui': health_from_ui.status,
+            'old_ui': old_ui.status, 'old_ui_127': old_ui_127.status, 'no_origin': no_origin.status,
+        }
+
+    r = run_fake(tmp_path, scenario)
+    assert 'x-boxfox-admin' not in r['allow_headers'].lower()
+    assert 'x-boxfox-client' in [h.strip().lower() for h in r['allow_headers'].split(',')]
+    assert r['admin_from_ui'] == 401 and r['admin_body']['code'] == 'TOKEN_REQUIRED'
+    assert r['admin_from_ui_slash'] == 401
+    assert r['token_from_ui'] == 200 and r['health_from_ui'] == 200
+    assert r['old_ui'] == 200 and r['old_ui_127'] == 200 and r['no_origin'] == 200
+
+
+def test_without_token_a_listed_origin_keeps_the_old_admin_rule(tmp_path, no_token, monkeypatch):
+    monkeypatch.setenv('BOXFOX_UI_ORIGINS', UI)
+
+    async def scenario(client, runtime):
+        return (await client.get('/api/agent/sessions', headers={**ADMIN, 'Origin': UI})).status
+
+    assert run_fake(tmp_path, scenario) == 200

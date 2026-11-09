@@ -128,6 +128,18 @@ def cli_environment(config):
     return {cli: value for cli, value in config['values'].items() if value}
 
 
+#: Harness secrets the CLI (and every command it runs) must not inherit from the worker.
+PRIVATE_ENV = ('BOXFOX_HARNESS_TOKEN',)
+
+
+def cli_process_environment(config, base=None):
+    """Environment of the CLI process: the worker's minus `PRIVATE_ENV`, plus `cli_environment`."""
+    source = os.environ if base is None else base
+    env = {key: value for key, value in source.items() if key not in PRIVATE_ENV}
+    env.update(cli_environment(config))
+    return env
+
+
 def write_settings(config, target=None):
     """Ghi/cập nhật `~/.claude/settings.json`, trả (đường dẫn, đã đổi hay chưa).
 
@@ -254,7 +266,7 @@ def main():
                 '--tmpfs', '/tmp', '--', *argv]
     # Môi trường CLI = môi trường worker + biến ANTHROPIC_* đã đặt tên lại. Nhờ
     # vậy đường router chạy được kể cả khi HOME/settings.json bị lệch.
-    environment = {**os.environ, **cli_environment(router_config())}
+    environment = cli_process_environment(router_config())
     proc = subprocess.Popen(argv, cwd=str(WORKSPACE), env=environment, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
                             start_new_session=True)

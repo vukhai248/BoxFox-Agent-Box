@@ -109,18 +109,20 @@ class EventHub:
         """`session_view(sid) -> dict | None` builds the session item (None ⇒ deleted)."""
 
         async def stream(request):
-            raw = request.query.get('after')
-            if raw is None:
-                raw = request.headers.get('Last-Event-ID')
-            if raw is None or str(raw).strip() == '':
-                cursor = self.store.latest_event_seq()
-            else:
+            # Resume from the furthest of `?after=` and `Last-Event-ID`: an EventSource reconnect keeps
+            # the URL it was opened with (a stale `after`) but sends the last id it really received.
+            cursors = []
+            for raw in (request.query.get('after'), request.headers.get('Last-Event-ID')):
+                if raw is None or str(raw).strip() == '':
+                    continue
                 try:
-                    cursor = int(str(raw).strip())
+                    value = int(str(raw).strip())
                 except ValueError:
                     raise ValueError('REQUEST_INVALID: after/Last-Event-ID must be an integer seq') from None
-                if cursor < 0:
+                if value < 0:
                     raise ValueError('REQUEST_INVALID: after must be >= 0')
+                cursors.append(value)
+            cursor = max(cursors) if cursors else self.store.latest_event_seq()
             response = web.StreamResponse(status=200, headers={
                 'Content-Type': 'text/event-stream; charset=utf-8',
                 'Cache-Control': 'no-cache, no-transform',
@@ -196,8 +198,10 @@ class EventHub:
                         break
                     if sub.wake.is_set():
                         sub.wake.clear()
-                        await flush_sessions()
+                        # Events first: a session item (e.g. its derived title) never arrives
+                        # before the events that produced it within one wake-up.
                         await flush_events()
+                        await flush_sessions()
                         await flush_items()
                         last_write = loop.time()
                     elif loop.time() - last_write >= PING_SECONDS:

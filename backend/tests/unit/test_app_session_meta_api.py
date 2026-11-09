@@ -112,3 +112,37 @@ def test_metadata_table_is_added_to_an_existing_database(tmp_path):
         assert reopened.session_meta('old1')['pinned'] is True
     finally:
         reopened.close()
+
+
+def test_deletion_confirm_removes_the_metadata_row(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': [], 'title': 'Doomed'},
+                                        headers=ADMIN)).json())['id']
+        await client.patch(f'/api/agent/sessions/{sid}', json={'pinned': True, 'group': 'g'}, headers=ADMIN)
+        before = runtime.store.db.execute('SELECT COUNT(*) FROM session_meta WHERE session_id=?', (sid,)).fetchone()[0]
+        preview = await client.post(f'/api/agent/sessions/{sid}/deletion-preview', json={'mode': 'history_only'},
+                                    headers=ADMIN)
+        p = await preview.json()
+        assert preview.status == 200, p
+        confirm = await client.post(f'/api/agent/sessions/{sid}/deletion-confirm', json={
+            'operationId': p['operationId'], 'expectedRevision': p['expectedRevision'], 'confirm': True},
+            headers=ADMIN)
+        assert confirm.status == 200, await confirm.json()
+        after = runtime.store.db.execute('SELECT COUNT(*) FROM session_meta WHERE session_id=?', (sid,)).fetchone()[0]
+        return before, after
+
+    assert run_fake(tmp_path, scenario) == (1, 0)
+
+
+def test_set_session_meta_without_the_table_is_a_coded_error(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        runtime.store.db.execute('DROP TABLE session_meta')
+        runtime.store.db.commit()
+        response = await client.patch(f'/api/agent/sessions/{sid}', json={'pinned': True}, headers=ADMIN)
+        listed = await client.get('/api/agent/sessions', headers=ADMIN)
+        return response.status, await response.json(), listed.status
+
+    status, body, listed = run_fake(tmp_path, scenario)
+    assert status == 503 and body['code'] == 'SESSION_META_UNAVAILABLE'
+    assert listed == 200  # reads keep working (defaults)

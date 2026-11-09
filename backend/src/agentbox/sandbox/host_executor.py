@@ -44,6 +44,8 @@ from . import host_session_ops
 from .win.errors import PlatformError
 
 #: Mã lỗi cho công cụ v1 chưa có trên host. Có mã để model phân biệt "chưa làm" với "hỏng".
+#: Environment variables of the harness process that agent commands must not inherit.
+HARNESS_PRIVATE_ENV = ('BOXFOX_HARNESS_TOKEN', 'BOXFOX_API_KEY')
 UNSUPPORTED_CODE = 'UNSUPPORTED_IN_HOST_MODE'
 PERMISSION_DENIED_CODE = 'PERMISSION_DENIED'
 APPROVAL_REQUIRED_CODE = 'APPROVAL_REQUIRED'
@@ -1313,6 +1315,10 @@ class HostExecutor:
 
     def _child_env(self):
         env = dict(self.env if self.env is not None else os.environ)
+        # Harness secrets never reach an agent command: with the app token a command could drive
+        # the harness API (and approve its own permission requests).
+        for name in HARNESS_PRIVATE_ENV:
+            env.pop(name, None)
         env.setdefault('PYTHONIOENCODING', 'utf-8')
         env.setdefault('PYTHONUTF8', '1')
         return env

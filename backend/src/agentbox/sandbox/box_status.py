@@ -32,10 +32,19 @@ def unavailable_message(url):
 
 
 def container_info(name=DEFAULT_BOX_CONTAINER, timeout=3.0):
-    """`docker inspect` summary, or `{'available': False, 'reason': ...}`. Never raises."""
+    """`docker inspect` summary, or `{'available': False, 'reason': ...}`. Never raises.
+
+    Finds the CLI like `box_control` does (`find_docker`: PATH, `BOXFOX_DOCKER_BIN`, Docker Desktop
+    folders) and never flashes a console window on Windows.
+    """
+    from .box_control import find_docker
+    docker = find_docker()
+    if not docker:
+        return {'available': False, 'reason': 'DOCKER_CLI_MISSING'}
     try:
-        proc = subprocess.run(['docker', 'inspect', '--format', '{{json .}}', name],
-                              capture_output=True, timeout=timeout)
+        proc = subprocess.run([docker, 'inspect', '--format', '{{json .}}', name],
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
+                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except FileNotFoundError:
         return {'available': False, 'reason': 'DOCKER_CLI_MISSING'}
     except Exception as exc:  # timeout, permission, ...

@@ -133,7 +133,7 @@ def test_new_app_defaults_to_host_and_old_path_is_unchanged(tmp_path, token):
     assert invalid == 400
 
 
-def test_box_unavailable_for_new_app_create_and_turn(tmp_path, token):
+def test_box_unavailable_when_docker_is_not_running(tmp_path, token):
     async def scenario(client, runtime):
         create = await client.post('/api/agent/sessions', json={'skills': [], 'executionMode': 'docker'},
                                    headers=TOKEN)
@@ -141,25 +141,88 @@ def test_box_unavailable_for_new_app_create_and_turn(tmp_path, token):
         old = await client.post('/api/agent/sessions', json={'skills': [], 'machineSelection': {'mode': 'docker'}},
                                 headers=ADMIN)
         sid = (await old.json())['id']
-        # ... but the new app gets a clear error before a turn starts on it.
+        # ... but a turn on it gets a clear error (new app and old UI alike) instead of a model run.
         turn = await client.post(f'/api/agent/sessions/{sid}/turns', json={'prompt': 'hi'}, headers=TOKEN)
+        old_turn = await client.post(f'/api/agent/sessions/{sid}/turns', json={'prompt': 'hi'}, headers=ADMIN)
         box = await client.get('/api/agent/box', headers=TOKEN)
-        start = await client.post('/api/agent/box', json={'action': 'start'}, headers=TOKEN)
-        start_body = await start.json()
-        after = await (await client.get('/api/agent/box', headers=TOKEN)).json()
         return (create.status, await create.json(), old.status, turn.status, await turn.json(),
-                await box.json(), start.status, start_body, after)
+                old_turn.status, await old_turn.json(), await box.json(), runtime.store.get(sid)['status'])
 
-    c_status, c_body, old_status, t_status, t_body, box, s_status, s_body, after = run_fake(
-        tmp_path, scenario, box_up=False, box_delay=0.05)
-    assert c_status == 503 and c_body['code'] == 'BOX_UNAVAILABLE' and 'docker compose' in c_body['error']
+    c_status, c_body, old_status, t_status, t_body, o_status, o_body, box, status = run_fake(
+        tmp_path, scenario, box_up=False, box_delay=0.05, docker_running=False)
+    assert c_status == 503 and c_body['code'] == 'BOX_UNAVAILABLE'
+    assert 'Docker is not running' in c_body['error'] and 'docker compose' in c_body['error']
     assert old_status == 201
     assert t_status == 503 and t_body['code'] == 'BOX_UNAVAILABLE'
+    assert o_status == 503 and o_body['code'] == 'BOX_UNAVAILABLE'
+    assert status != 'running'
     assert box['reachable'] is False and box['code'] == 'BOX_UNAVAILABLE' and box['processMode'] == 'host'
     assert box['canControl'] is True and box['transition'] is None
-    assert s_status == 200 and s_body['ok'] is True and s_body['action'] == 'start'
-    assert s_body['box']['reachable'] is True and s_body['box']['transition'] is None
-    assert after['reachable'] is True and after['lastAction']['ok'] is True
+    assert box['lastAction']['ok'] is False and box['lastAction']['code'] == 'BOX_UNAVAILABLE'
+
+
+def box_items(frames):
+    return [f['data']['box'] for f in frames if (f.get('data') or {}).get('kind') == 'box']
+
+
+@pytest.mark.parametrize('headers', [TOKEN, ADMIN], ids=['new-app', 'old-ui'])
+def test_turn_on_a_docker_session_starts_the_box_when_needed(tmp_path, token, headers):
+    async def scenario(client, runtime):
+        from app_api_helpers import read_sse, wait_idle
+        stream = await client.get('/api/agent/stream', headers=TOKEN)
+        await read_sse(stream, lambda f: any(x.get('comment') == 'connected' for x in f))
+        # The old UI creates Docker sessions from the saved machine mode (now allowed in a host process).
+        state = await (await client.get('/api/agent/machines/configuration', headers=ADMIN)).json()
+        saved = await client.put('/api/agent/machines/configuration', json={
+            'revision': state['revision'], 'mode': 'docker'}, headers=ADMIN)
+        runtime.box_controller.runner.monitor.up = False
+        if headers is ADMIN:
+            created = await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json()
+            # Creating it already started the Box; stop it again to prove the turn starts it too.
+            await client.post('/api/agent/box', json={'action': 'stop'}, headers=TOKEN)
+        else:
+            runtime.box_controller.runner.monitor.up = True
+            created = await (await client.post('/api/agent/sessions', json={
+                'skills': [], 'executionMode': 'docker'}, headers=TOKEN)).json()
+            runtime.box_controller.runner.monitor.up = False
+        sid = created['id']
+        before = await (await client.get('/api/agent/box', headers=TOKEN)).json()
+        turn = await client.post(f'/api/agent/sessions/{sid}/turns', json={'prompt': 'tool please'}, headers=headers)
+        status = await wait_idle(runtime, sid)
+        frames = await read_sse(stream, lambda f: any(i['transition'] == 'starting' and i.get('autoStart')
+                                                      for i in box_items(f)))
+        stream.close()
+        after = await (await client.get('/api/agent/box', headers=TOKEN)).json()
+        return saved.status, created, before, turn.status, status, box_items(frames), after
+
+    saved, created, before, turn, status, items, after = run_fake(tmp_path, scenario, box_up=False, box_delay=0.05)
+    assert saved == 200 and created['executionMode'] == 'docker'
+    assert before['reachable'] is False
+    assert turn == 202 and status == 'completed'
+    starting = [i for i in items if i['transition'] == 'starting' and i.get('autoStart')]
+    assert starting and starting[-1]['autoStart'] == {'sessionId': created['id']}
+    assert after['reachable'] is True and after['lastAction']['action'] == 'start' and after['lastAction']['ok']
+    assert after['autoStart'] is None
+
+
+def test_turn_waits_for_a_box_start_already_in_progress(tmp_path, token):
+    async def scenario(client, runtime):
+        import asyncio
+        from app_api_helpers import wait_idle
+        created = await (await client.post('/api/agent/sessions', json={
+            'skills': [], 'executionMode': 'docker'}, headers=TOKEN)).json()
+        runtime.box_controller.runner.monitor.up = False
+        manual = asyncio.ensure_future(client.post('/api/agent/box', json={'action': 'start'}, headers=TOKEN))
+        while not runtime.box_controller.busy():
+            await asyncio.sleep(0.01)
+        turn = await client.post(f'/api/agent/sessions/{created["id"]}/turns', json={'prompt': 'hi'}, headers=TOKEN)
+        status = await wait_idle(runtime, created['id'])
+        await manual
+        ups = [c for c in runtime.box_controller.runner.calls if c[:2] == ['compose', 'up']]
+        return turn.status, status, len(ups)
+
+    turn, status, ups = run_fake(tmp_path, scenario, box_up=True, box_delay=0.2)
+    assert turn == 202 and status == 'completed' and ups == 1
 
 
 def test_docker_session_runs_when_box_is_up(tmp_path, token):
@@ -175,3 +238,30 @@ def test_docker_session_runs_when_box_is_up(tmp_path, token):
 
     turn, status, box = run_fake(tmp_path, scenario, box_up=True)
     assert turn == 202 and status == 'completed' and box['reachable'] is True
+
+
+def test_container_info_uses_find_docker_and_no_console_window(monkeypatch):
+    from agentbox.sandbox import box_control
+    monkeypatch.setattr(box_control, 'find_docker', lambda env=None: None)
+
+    def never(*_a, **_k):
+        raise AssertionError('subprocess must not run without a docker CLI')
+    monkeypatch.setattr(box_status.subprocess, 'run', never)
+    assert box_status.container_info() == {'available': False, 'reason': 'DOCKER_CLI_MISSING'}
+
+    seen = {}
+
+    class Done:
+        returncode, stderr = 0, b''
+        stdout = b'{"State": {"Status": "running", "Running": true}, "Config": {"Image": "img"}}'
+
+    def run(args, **kwargs):
+        seen['args'], seen['kwargs'] = args, kwargs
+        return Done()
+    monkeypatch.setattr(box_control, 'find_docker', lambda env=None: r'C:\Docker\resources\bin\docker.exe')
+    monkeypatch.setattr(box_status.subprocess, 'run', run)
+    info = box_status.container_info('agentbox-box')
+    assert info['available'] is True and info['running'] is True and info['image'] == 'img'
+    assert seen['args'][0] == r'C:\Docker\resources\bin\docker.exe' and seen['args'][1] == 'inspect'
+    assert seen['kwargs'].get('creationflags', 0) == getattr(box_status.subprocess, 'CREATE_NO_WINDOW', 0)
+    assert 'creationflags' in seen['kwargs']

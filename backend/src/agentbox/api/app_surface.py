@@ -57,7 +57,25 @@ def token_matches(presented, expected):
     return hmac.compare_digest(str(presented).encode('utf-8'), str(expected).encode('utf-8'))
 
 
-CORS_ALLOW_HEADERS = 'Authorization, Content-Type, Last-Event-ID, X-BoxFox-Admin'
+#: The old UI's own origins: they never present a token and keep the old Origin/X-BoxFox-Admin rule.
+LEGACY_UI_ORIGINS = frozenset({'http://localhost:3100', 'http://127.0.0.1:3100'})
+
+
+def token_only_origin(origin, env=None):
+    """True when `origin` is a CORS origin of the new app (listed, not the old UI's :3100).
+
+    With a token configured such a request must carry the token: the local-admin rule
+    (`X-BoxFox-Admin` + allowed Origin) must not admit a browser page from that origin.
+    """
+    if not origin:
+        return False
+    origin = origin.rstrip('/')
+    return origin in cors_origins(env) and origin not in LEGACY_UI_ORIGINS
+
+
+# `X-BoxFox-Admin` is deliberately absent: a cross-origin page may never send the admin header.
+#: `X-BoxFox-Client` is the new app's marker header (it forces a preflight for browser callers).
+CORS_ALLOW_HEADERS = 'Authorization, Content-Type, Last-Event-ID, X-BoxFox-Client'
 CORS_ALLOW_METHODS = 'GET, POST, PUT, PATCH, DELETE, OPTIONS'
 
 
@@ -195,6 +213,26 @@ async def box_blocker(runtime):
     return BOX_UNAVAILABLE, unavailable_message(monitor.api_url)
 
 
+#: `request.app[ENSURE_BOX_KEY]`: the "Box starts when needed" callable that `register` installs.
+ENSURE_BOX_KEY = web.AppKey('boxfox_ensure_box', object)
+BOX_WAIT_POLL_SECONDS = 0.1
+
+
+async def ensure_box(request, runtime, sid=None):
+    """Start the Box when a Docker-bound session needs it and it is down ("Box starts when needed").
+
+    Returns `None` when the box API answers (already, or after starting it and waiting for health
+    within the controller's `BOXFOX_BOX_START_TIMEOUT`), else `(code, message, status)`: Docker
+    missing or not running stays `BOX_UNAVAILABLE` (503). Progress reaches clients through the
+    usual SSE `{"kind":"box"}` item (`transition: "starting"`, `autoStart: {"sessionId": ...}`).
+    """
+    ensure = request.app.get(ENSURE_BOX_KEY) if request is not None else None
+    if ensure is None:
+        blocked = await box_blocker(runtime)
+        return (*blocked, 503) if blocked else None
+    return await ensure(sid)
+
+
 def apply_machine_selection(request, value, runtime):
     """Per-session Local/Box selection for create.
 
@@ -253,6 +291,7 @@ def register(app, runtime, hub):
         status['canControl'] = controller.can_control()
         status['transition'] = transition
         status['lastAction'] = controller.last
+        status['autoStart'] = getattr(controller, 'auto_start', None)
         return status
 
     async def push_box(controller, transition):
@@ -291,6 +330,45 @@ def register(app, runtime, hub):
             controller.add_listener(changed)
             controller._boxfox_hub_listener = True
         return controller
+
+    async def ensure(sid=None):
+        """See `ensure_box`. Uses the same controller as `POST /api/agent/box` (single flight)."""
+        from ..sandbox.box_control import (BOX_BUSY, BOX_UNAVAILABLE as DOCKER_UNAVAILABLE,
+                                           DOCKER_MISSING_MESSAGE, BoxControlError)
+        from ..sandbox.box_status import BOX_UNAVAILABLE, unavailable_message
+        monitor = box_monitor(runtime)
+        if monitor is None:
+            return None
+        try:
+            if await monitor.reachable():
+                return None
+        except Exception:
+            return None
+        hint = unavailable_message(monitor.api_url)
+        controller = box_controller()
+        if not controller.can_control():
+            prefix = '' if controller.docker() else DOCKER_MISSING_MESSAGE + ' '
+            return BOX_UNAVAILABLE, prefix + hint, 503
+        if not controller.busy():
+            controller.auto_start = {'sessionId': sid}
+            try:
+                await controller.run('start')
+            except BoxControlError as exc:
+                if exc.code != BOX_BUSY:
+                    status = 503 if exc.code == DOCKER_UNAVAILABLE else exc.status
+                    return exc.code, f'{exc.message} {hint}', status
+            finally:
+                controller.auto_start = None
+        while controller.busy():  # someone else is starting (or stopping) it: wait for that
+            await asyncio.sleep(BOX_WAIT_POLL_SECONDS)
+        try:
+            if await monitor.reachable(fresh=True):
+                return None
+        except Exception:
+            pass
+        return BOX_UNAVAILABLE, hint, 503
+
+    app[ENSURE_BOX_KEY] = ensure
 
     async def box(request):
         from ..sandbox.box_control import BOX_ACTION_INVALID, BoxControlError

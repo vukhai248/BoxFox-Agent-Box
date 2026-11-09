@@ -112,12 +112,10 @@ class MachineRegistry:
         mode = values.get('mode')
         if mode not in ('host', 'docker'):
             raise MachineError('MACHINE_MODE_INVALID', 'Chỉ hỗ trợ IDE hoặc Docker.')
-        # Tiến trình host không có box nào để trỏ tới: nhận `docker` ở đây sẽ tạo phiên nói "Docker"
-        # nhưng công cụ vẫn chạy trên máy thật — đúng thứ bản bàn giao cấm (DA3/DA4).
-        if mode == 'docker' and self.process_mode == 'host':
-            raise MachineError('MACHINE_MODE_UNAVAILABLE',
-                               'Bản này chạy trực tiếp trên máy (IDE), không có Docker box để chuyển sang.',
-                               409)
+        # `docker` is accepted in a host process too: Docker-bound sessions run on their own docker
+        # executor (`SessionMachineExecutor.docker_executor`), never on the host one, and the Box is
+        # started on demand when such a session needs it (`api/app_surface.ensure_box`). The old
+        # refusal (MACHINE_MODE_UNAVAILABLE) predates that and broke the old UI's Docker choice.
         project_id = values.get('projectId') if mode == 'host' else None
         if project_id:
             self.project(project_id)

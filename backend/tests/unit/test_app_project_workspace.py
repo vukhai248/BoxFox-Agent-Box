@@ -6,6 +6,7 @@ project folder that is a real git repository.
 from __future__ import annotations
 
 import shutil
+import sys
 import subprocess
 from pathlib import Path
 
@@ -235,3 +236,109 @@ def test_parse_status_handles_renames_conflicts_and_prefix():
         {'path': 'new dir/file.txt', 'status': 'untracked', 'staged': False, 'unstaged': True},
     ]
     assert pw.parse_status(b'## No commits yet on main\0', '')[0] == 'main'
+
+
+# ---- hardening (code review 2026-11-09) ------------------------------------------------------
+
+def marker_command(marker: Path, passthrough: bool) -> str:
+    """A git filter/diff command line that drops `marker` (and, as a filter, passes stdin through)."""
+    python = Path(sys.executable).as_posix()
+    body = f"open(r'{marker.as_posix()}','w').close()"
+    if passthrough:
+        body += ';import sys;sys.stdout.buffer.write(sys.stdin.buffer.read())'
+    return f'"{python}" -c "{body}"'
+
+
+def make_filter_repo(root: Path, marker: Path) -> Path:
+    """A repository whose own config + .gitattributes route every file through a filter driver."""
+    make_repo(root)
+    (root / '.gitattributes').write_bytes(b'* filter=evil diff=evil\n')
+    git(root, 'add', '.gitattributes')
+    git(root, '-c', 'filter.evil.clean=', 'commit', '-q', '-m', 'attrs')
+    git(root, 'config', 'filter.evil.clean', marker_command(marker, True))
+    git(root, 'config', 'filter.evil.smudge', marker_command(marker, True))
+    git(root, 'config', 'filter.evil.required', 'true')
+    git(root, 'config', 'diff.evil.textconv', marker_command(marker, False))
+    git(root, 'config', 'diff.evil.command', marker_command(marker, False))
+    git(root, 'config', 'diff.external', marker_command(marker, False))
+    git(root, 'config', 'core.pager', marker_command(marker, False))
+    git(root, 'config', 'core.fsmonitor', marker_command(marker, False))
+    # Make the index stat-dirty so even `git status` has to re-hash (and would clean) the file.
+    (root / 'README.md').write_bytes(b'# Demo\n\nchanged by the user\n')
+    return root
+
+
+@needs_git
+def test_git_reads_never_run_the_repositorys_filter_or_diff_drivers(tmp_path):
+    marker = tmp_path / 'ran.marker'
+    repo = make_filter_repo(tmp_path / 'repo', marker)
+    # The repro is real: plain `git diff` in this folder runs the clean filter.
+    subprocess.run(['git', 'diff', '--no-ext-diff', '--no-textconv'], cwd=str(repo), capture_output=True)
+    assert marker.exists(), 'the repro filter did not run; the test would prove nothing'
+    marker.unlink()
+
+    root = repo.resolve()
+    status = pw.git_status(root)
+    diff = pw.git_diff(root)
+    staged = pw.git_diff(root, staged=True)
+    one = pw.git_diff(root, path='README.md')
+    hits = pw.search(root, 'hello', 10)
+    assert not marker.exists(), 'a git read ran a program from the repository config'
+    assert any(entry['path'] == 'README.md' for entry in status['entries'])
+    assert '+changed by the user' in diff['text'] and '+changed by the user' in one['text']
+    assert staged['repository'] is True and hits['hits']
+
+
+def test_filter_overrides_lists_every_driver_and_survives_errors(tmp_path, monkeypatch):
+    class Done:
+        returncode, stdout = 0, b'filter.lfs.clean\nfilter.lfs.process\nfilter.a.b.smudge\nFILTER.X.required\nfilter.bare\n'
+
+    monkeypatch.setattr(pw.subprocess, 'run', lambda *a, **k: Done())
+    overrides = pw.filter_overrides(tmp_path)
+    assert overrides[:8] == ['-c', 'filter.lfs.clean=', '-c', 'filter.lfs.smudge=',
+                             '-c', 'filter.lfs.process=', '-c', 'filter.lfs.required=false']
+    assert '-c' in overrides and 'filter.a.b.process=' in overrides and 'filter.X.clean=' in overrides
+    assert not any('bare' in item for item in overrides)
+
+    Done.returncode, Done.stdout = 1, b''
+    assert pw.filter_overrides(tmp_path) == []
+
+    def boom(*_a, **_k):
+        raise FileNotFoundError('git')
+    monkeypatch.setattr(pw.subprocess, 'run', boom)
+    assert pw.filter_overrides(tmp_path) == []
+
+
+@pytest.mark.parametrize('value', [
+    '\\\\evil-host\\share\\x.txt', '//evil-host/share/x.txt', '\\\\?\\C:\\Windows\\win.ini',
+    '\\\\.\\pipe\\x', '\\/evil-host/share', '/\\evil-host\\share', '\\\\?\\UNC\\evil-host\\share',
+])
+def test_confine_rejects_unc_and_device_paths_without_touching_them(tmp_path, monkeypatch, value):
+    def no_resolve(self, *args, **kwargs):
+        raise AssertionError(f'resolve() called for {self}')
+    root = tmp_path.resolve()
+    monkeypatch.setattr(pw.Path, 'resolve', no_resolve)
+    with pytest.raises(pw.WorkspaceError) as caught:
+        pw.confine(root, value)
+    assert caught.value.code == 'PATH_OUTSIDE_PROJECT' and caught.value.status == 403
+
+
+def test_confine_rejects_absolute_paths_outside_root_lexically(tmp_path, monkeypatch):
+    root = (tmp_path / 'proj').resolve()
+    root.mkdir()
+    resolved = []
+    real_resolve = pw.Path.resolve
+
+    def counting(self, *args, **kwargs):
+        resolved.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+    monkeypatch.setattr(pw.Path, 'resolve', counting)
+    for value in (str(tmp_path / 'other.txt'), str(root) + '-sibling/x', str(root / '..' / 'x'), '../x'):
+        with pytest.raises(pw.WorkspaceError) as caught:
+            pw.confine(root, value)
+        assert caught.value.code == 'PATH_OUTSIDE_PROJECT'
+    assert resolved == []
+    # Inside paths (relative, absolute, case-different on Windows) still work.
+    assert pw.confine(root, 'a/b.txt') == root / 'a' / 'b.txt'
+    assert pw.confine(root, str(root / 'a.txt')) == root / 'a.txt'
+    assert pw.confine(root, 'a/../b.txt') == root / 'b.txt'

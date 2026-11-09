@@ -55,15 +55,23 @@ def build(ctx):
         title = value.pop('title', None)
         title_fields = app_surface.validate_meta({'title': title}) if title is not None else None
         selected_mode = app_surface.apply_machine_selection(request, value, runtime)
-        if selected_mode == 'docker' and request.get('boxfox_auth') == 'token':
-            blocked = await app_surface.box_blocker(runtime)
+        app_client = request.get('boxfox_auth') == 'token'
+        # "Box starts when needed": a Docker session starts the Box (when Docker is there) before it
+        # is created; the new app gets BOX_UNAVAILABLE when that cannot happen.
+        if selected_mode == 'docker' and app_client:
+            blocked = await app_surface.ensure_box(request, runtime)
             if blocked:
-                raise ApiError(blocked[0], blocked[1], 503)
+                raise ApiError(*blocked)
         from ..sandbox.machine_router import MachineError
         try:
             created = runtime.create(value)
         except MachineError as exc:
             raise ApiError(exc.code, str(exc), exc.status) from None
+        # The old UI (saved machine mode `docker`, or an explicit selection) still always gets its
+        # session, exactly as before; the Box is started for it now, and its first turn reports
+        # BOX_UNAVAILABLE if that did not work.
+        if not app_client and app_surface.binding_of(runtime, created['id'], created.get('config')).get('mode') == 'docker':
+            await app_surface.ensure_box(request, runtime, created['id'])
         if title_fields:
             runtime.store.set_session_meta(created['id'], title_fields)
         return web.json_response(app_surface.decorate(runtime, created), status=201)
@@ -101,11 +109,12 @@ def build(ctx):
         # Check before submitting: `runtime.submit` would raise the same KeyError and the user
         # would get `INTERNAL_ERROR` for what is really a stale session id.
         current = known_session(sid)
-        # New-app clients get a clear BOX_UNAVAILABLE before a Docker session starts a turn.
-        if request.get('boxfox_auth') == 'token' and                 app_surface.binding_of(runtime, sid, current.get('config')).get('mode') == 'docker':
-            blocked = await app_surface.box_blocker(runtime)
+        # A Docker session starts the Box when it is down (old UI and new app alike); when Docker is
+        # missing or not running the turn is refused with a clear BOX_UNAVAILABLE.
+        if app_surface.binding_of(runtime, sid, current.get('config')).get('mode') == 'docker':
+            blocked = await app_surface.ensure_box(request, runtime, sid)
             if blocked:
-                raise ApiError(blocked[0], blocked[1], 503)
+                raise ApiError(*blocked)
         result = await runtime.submit(sid, body.get('prompt'), body.get('image'), body.get('route'),
                                       body.get('invocationId'), images=body.get('images'),
                                       attachments=body.get('attachments'))

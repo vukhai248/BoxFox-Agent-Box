@@ -564,6 +564,10 @@ class HistoryStore:
                     self.db.execute('DELETE FROM child_deliveries WHERE child_id=? OR recipient=?', (i, i))
                     self.db.execute('DELETE FROM children WHERE session_id=? OR parent_id=?', (i, i))
                     self.db.execute('DELETE FROM sessions WHERE id=?', (i,))
+                    # App metadata (title/pinned/archived/group) goes with the session; the table is
+                    # additive, so an old profile may not have it.
+                    if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_meta'").fetchone():
+                        self.db.execute('DELETE FROM session_meta WHERE session_id=?', (i,))
                 self.db.execute("UPDATE history_deletions SET state='cleanup_pending' WHERE operation_id=?", (operation_id,))
                 self.db.execute("UPDATE memory_capsules SET status='committed' WHERE capsule_id=?", (operation['capsule_id'],))
         return self.cleanup_deletion(operation_id)
