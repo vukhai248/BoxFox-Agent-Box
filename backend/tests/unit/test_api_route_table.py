@@ -170,6 +170,9 @@ EXPECTED_ROUTES = [
     ('DELETE', '/api/agent/providers/{provider_id}'),
     ('POST', '/api/agent/providers/{provider_id}/test'),
     ('POST', '/api/agent/providers/{provider_id}/models/refresh'),
+    ('HEAD', '/api/agent/cli-agents'),
+    ('GET', '/api/agent/cli-agents'),
+    ('POST', '/api/agent/cli-agents/scan'),
 ]
 
 

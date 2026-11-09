@@ -1,0 +1,118 @@
+"""CLI lifecycle tests use local Python processes, never model providers."""
+import asyncio
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from agentbox.cli_agents.runner import CliAgentError, CliRunner
+from agentbox.memory.session_store import SessionStore
+
+
+def setup_runner(tmp_path, source, **limits):
+    script = tmp_path / 'fake.py'
+    script.write_text(source, encoding='utf-8')
+    store = SessionStore(tmp_path / 'sessions.sqlite')
+    session = store.create({'machineBinding': {'mode': 'host', 'workspace': str(tmp_path)},
+                            'deadlineSeconds': 600})
+
+    class Scanner:
+        async def command(self, cli):
+            return [sys.executable, str(script)]
+
+    runtime = SimpleNamespace(store=store, tasks={}, executor=SimpleNamespace(policy=None))
+    return CliRunner(runtime, scanner=Scanner(), **limits), runtime, session['id']
+
+
+def test_stream_resume_transcript_and_invocation(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import sys,json
+prompt=sys.stdin.read()
+def emit(x): print(json.dumps(x),flush=True)
+emit({'type':'system','subtype':'init','session_id':'remote-123'})
+emit({'type':'assistant','message':{'content':[{'type':'thinking','thinking':'Consider'}, {'type':'text','text':'Hello'}]}})
+emit({'type':'result','subtype':'success','session_id':'remote-123','result':'Hello','usage':{'input_tokens':2,'output_tokens':1}})
+''')
+        try:
+            result = await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}, 'invocationId': 'one'})
+            assert result['status'] == 'running'
+            await runtime.tasks[sid]
+            session = runtime.store.get(sid)
+            assert session['status'] == 'completed'
+            assert session['messages'][-1] == {'role': 'assistant', 'content': 'Hello'}
+            assert session['config']['cliAgentState']['sessions']['claude'] == 'remote-123'
+            events = runtime.store.events(sid)
+            kinds = [e['type'] for e in events]
+            assert kinds[:2] == ['user', 'turn_start']
+            assert {'thought', 'assistant_delta', 'assistant', 'usage', 'turn_end', 'finish'} <= set(kinds)
+            assert kinds[-2:] == ['turn_end', 'finish']
+            assert (await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}, 'invocationId': 'one'}))['status'] == 'completed'
+            assert len(runtime.store.events(sid)) == len(events)
+            with pytest.raises(CliAgentError, match='INVOCATION_CONFLICT'):
+                await runner.submit(sid, {'prompt': 'different', 'route': {'cli': 'claude'}, 'invocationId': 'one'})
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('source,limits,code', [
+    ('import sys; sys.stderr.write("SECRET"); sys.exit(3)', {}, 'CLI_AGENT_EXIT'),
+    ('import time; time.sleep(20)', {'timeout': 0.15}, 'CLI_AGENT_TIMEOUT'),
+    ('print("x"*20000)', {'output_limit': 1024}, 'CLI_AGENT_OUTPUT_LIMIT'),
+    ('print("not json")', {}, 'CLI_AGENT_PROTOCOL'),
+    ('pass', {}, 'CLI_AGENT_PROTOCOL'),
+])
+def test_failure_limits_and_redacted_errors(tmp_path, source, limits, code):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, source, **limits)
+        try:
+            await runner.submit(sid, {'prompt': 'SECRET', 'route': {'cli': 'claude'}})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'error'
+            events = runtime.store.events(sid)
+            assert events[-1]['type'] == 'error' and events[-1]['data']['code'] == code
+            assert 'SECRET' not in json.dumps([e for e in events if e['type'] == 'error'])
+            assert len([e for e in events if e['type'] == 'turn_end']) == 1
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_busy_stop_and_immediate_stop(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, 'import time; time.sleep(20)')
+        try:
+            await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}})
+            with pytest.raises(CliAgentError, match='SESSION_BUSY'):
+                await runner.submit(sid, {'prompt': 'again', 'route': {'cli': 'claude'}})
+            assert await runner.stop(sid)
+            assert runtime.store.get(sid)['status'] == 'stopped'
+            assert not runner.processes
+            events = runtime.store.events(sid)
+            assert events[-1]['type'] == 'finish' and events[-1]['data']['status'] == 'stopped'
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_reject_box_and_attachments_before_any_process(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, 'raise AssertionError("must not spawn")')
+        try:
+            with pytest.raises(CliAgentError, match='CLI_AGENT_ATTACHMENTS_UNSUPPORTED'):
+                await runner.submit(sid, {'prompt': 'x', 'images': ['x'], 'route': {'cli': 'claude'}})
+            config = runtime.store.get(sid)['config']
+            config['machineBinding']['mode'] = 'docker'
+            runtime.store.update_config(sid, config)
+            with pytest.raises(CliAgentError, match='CLI_AGENT_UNSUPPORTED_IN_BOX'):
+                await runner.submit(sid, {'prompt': 'x', 'route': {'cli': 'claude'}})
+            assert runtime.store.events(sid) == []
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

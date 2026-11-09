@@ -22,6 +22,7 @@ from ..sandbox.host_executor import (HostExecutor, approval_options, approval_re
 from . import app_surface
 from . import project_workspace
 from . import routes_providers
+from . import routes_cli_agents
 from . import (route_context, routes_decisions, routes_desktop, routes_history, routes_permissions,
                routes_plans, routes_research_design, routes_sessions, routes_settings)
 # `ApiError` is what the boundary middleware maps to JSON; `HARNESS_VERSION` is re-exported
@@ -680,6 +681,7 @@ def create_app(runtime):
     plan_routes = routes_plans.build(ctx)
 
     async def close(app):
+        await routes_cli_agents.runner_for(runtime).close()
         watchdog = getattr(runtime, 'watchdog', None)
         if watchdog is not None:
             await watchdog.stop()
@@ -794,6 +796,7 @@ def create_app(runtime):
         project_workspace.register(app, runtime)
     # Model providers the harness calls directly (BACKEND-PLAN §2.4; `BOXFOX_MODEL_GATEWAY=direct`).
     routes_providers.register(app, runtime)
+    routes_cli_agents.register(app, runtime)
     app.on_cleanup.append(close)
     return app
 

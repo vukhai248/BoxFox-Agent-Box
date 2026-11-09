@@ -58,9 +58,10 @@ def register(app, runtime):
         return current.view(record)
 
     async def list_providers(request):
+        from .routes_cli_agents import catalog
         providers, default = store().views()
         return web.json_response({'gateway': gateway(), 'types': public_types(), 'providers': providers,
-                                  'default': default})
+                                  'default': default, 'cliAgents': await catalog(runtime)})
 
     async def add_provider(request):
         try:

@@ -11,6 +11,8 @@ from aiohttp import web
 from ..agent_core import execution_kernel, usage_surface
 from . import app_surface
 from .route_context import ApiError, _action_error
+from .routes_cli_agents import runner_for
+from ..cli_agents.runner import cli_route, validate_route
 
 
 def build(ctx):
@@ -28,6 +30,12 @@ def build(ctx):
         value = await request.json()
         if not isinstance(value, dict):
             raise ValueError('JSON object required')
+        agent = value.pop('agent', None)
+        if agent is not None:
+            if not isinstance(agent, dict) or agent.get('kind') != 'cli':
+                raise ApiError('CLI_AGENT_ROUTE_INVALID', 'agent must have kind cli and a supported cli.')
+            route = validate_route({k: v for k, v in agent.items() if k != 'kind'})
+            agent = {'kind': 'cli', **route}
         # The router owns provider metadata (context window AND its source label). Read it once per
         # session and hand the whole record to the harness: `runtime.resolve_context_window` reads the
         # number and the label together, so nothing here may overwrite the request's own value — a copy
@@ -55,6 +63,8 @@ def build(ctx):
         title = value.pop('title', None)
         title_fields = app_surface.validate_meta({'title': title}) if title is not None else None
         selected_mode = app_surface.apply_machine_selection(request, value, runtime)
+        if agent and selected_mode == 'docker':
+            raise ApiError('CLI_AGENT_UNSUPPORTED_IN_BOX', 'CLI agents currently require a Local (host) session.', 409)
         app_client = request.get('boxfox_auth') == 'token'
         # "Box starts when needed": a Docker session starts the Box (when Docker is there) before it
         # is created; the new app gets BOX_UNAVAILABLE when that cannot happen.
@@ -67,6 +77,11 @@ def build(ctx):
             created = runtime.create(value)
         except MachineError as exc:
             raise ApiError(exc.code, str(exc), exc.status) from None
+        if agent:
+            config = created['config']
+            config['agent'] = agent
+            config['route'] = {k: v for k, v in agent.items() if k != 'kind'}
+            runtime.store.update_config(created['id'], config)
         # The old UI (saved machine mode `docker`, or an explicit selection) still always gets its
         # session, exactly as before; the Box is started for it now, and its first turn reports
         # BOX_UNAVAILABLE if that did not work.
@@ -105,10 +120,15 @@ def build(ctx):
 
     async def turn(request):
         body = await request.json()
+        if not isinstance(body, dict):
+            raise ApiError('REQUEST_INVALID', 'JSON object required')
         sid = request.match_info['sid']
         # Check before submitting: `runtime.submit` would raise the same KeyError and the user
         # would get `INTERNAL_ERROR` for what is really a stale session id.
         current = known_session(sid)
+        if cli_route(body, current['config']) is not None:
+            result = await runner_for(runtime).submit(sid, body)
+            return web.json_response(result, status=202 if result['status'] == 'running' else 200)
         # A Docker session starts the Box when it is down (old UI and new app alike); when Docker is
         # missing or not running the turn is refused with a clear BOX_UNAVAILABLE.
         if app_surface.binding_of(runtime, sid, current.get('config')).get('mode') == 'docker':
@@ -123,7 +143,8 @@ def build(ctx):
     async def stop(request):
         sid = request.match_info['sid']
         known_session(sid)
-        await runtime.stop(sid)
+        if not await runner_for(runtime).stop(sid):
+            await runtime.stop(sid)
         return web.json_response({'status': known_session(sid)['status']})
 
     async def session_deletion_preview(request):
@@ -230,7 +251,8 @@ def build(ctx):
             return await session_deletion_confirm(request)
         if sid in runtime.tasks:
             try:
-                await runtime.stop(sid)
+                if not await runner_for(runtime).stop(sid):
+                    await runtime.stop(sid)
             except Exception:
                 pass
         try:

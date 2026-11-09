@@ -1,5 +1,7 @@
 """Exercise the fake harness CLI without importing the harness or starting any servers."""
 from pathlib import Path
+import asyncio
+import json
 import subprocess
 import sys
 
@@ -14,6 +16,7 @@ def test_help_describes_direct_mode_and_fake_upstream():
     assert result.returncode == 0
     assert '--model {scripted,direct}' in result.stdout
     assert '--fake-upstream PORT' in result.stdout
+    assert '--fake-cli' in result.stdout
 
 
 @pytest.mark.parametrize('flag', ['--port', '--fake-upstream'])
@@ -23,3 +26,150 @@ def test_real_stack_ports_are_rejected_before_startup(flag, port):
                             text=True, timeout=20)
     assert result.returncode == 2
     assert 'refusing to bind a port of the real stack' in result.stderr
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+@pytest.mark.parametrize('flag', ['--help', '--version'])
+def test_fake_coding_cli_probe_needs_no_prompt(cli, flag):
+    script = SCRIPT.with_name('fake-coding-cli.py')
+    result = subprocess.run([sys.executable, str(script), cli, flag], capture_output=True,
+                            text=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    assert cli in result.stdout.lower() and 'fake' in result.stdout.lower()
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+def test_fake_coding_cli_reads_utf8_and_keeps_resumed_session(cli):
+    prompt = 'hello สวัสดี café'
+    resume = ['resume', 'fake-session', '-'] if cli == 'codex' else [
+        '--resume' if cli == 'claude' else '--session', 'fake-session']
+    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')),
+                             cli, *resume], input=prompt.encode('utf-8'), capture_output=True,
+                            timeout=5)
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert prompt in json.dumps(events, ensure_ascii=False)
+    identity = {'claude': 'session_id', 'codex': 'thread_id', 'opencode': 'sessionID'}[cli]
+    assert events[0][identity] == 'fake-session'
+
+
+def run_cli_harness(tmp_path, scenario, fake_cli=True):
+    from aiohttp import ClientSession
+    from aiohttp.test_utils import TestServer
+    from app_api_helpers import FAKE
+
+    class NoModel(FAKE.ScriptedModel):
+        async def complete(self, *args, **kwargs):
+            raise AssertionError('CLI turns must never call a model gateway')
+
+    async def main():
+        app, runtime = FAKE.build(tmp_path, fake_cli=fake_cli, model=NoModel())
+        try:
+            async with TestServer(app) as server:
+                async with ClientSession(server.make_url('/')) as client:
+                    return await scenario(client, runtime)
+        finally:
+            runtime.store.close()
+
+    return asyncio.run(main())
+
+
+async def api(client, method, path, body=None):
+    from app_api_helpers import ADMIN
+    response = await client.request(method, path, json=body, headers=ADMIN)
+    text = await response.text()
+    assert response.status < 400, text
+    return response.status, json.loads(text)
+
+
+def test_fake_scan_and_provider_catalog_only_expose_offline_commands(tmp_path):
+    async def scenario(client, runtime):
+        _, catalog = await api(client, 'POST', '/api/agent/cli-agents/scan')
+        supported = {item['id']: item for item in catalog['agents'] if item['supported']}
+        assert set(supported) == {'claude', 'codex', 'opencode'}
+        assert all(item['loggedIn'] is None and 'fake' in item['version']
+                   for item in supported.values())
+        for cli in supported:
+            command = await runtime.cli_scanner.command(cli)
+            assert command == [sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')), cli]
+        _, providers = await api(client, 'GET', '/api/agent/providers')
+        assert {item['id'] for item in providers['cliAgents'] if item['supported']} == set(supported)
+
+    run_cli_harness(tmp_path, scenario)
+
+
+def test_fake_cli_is_opt_in_and_never_discovers_host_commands(tmp_path):
+    async def scenario(client, runtime):
+        _, catalog = await api(client, 'GET', '/api/agent/cli-agents')
+        assert all(item['path'] is None and item['supported'] is False for item in catalog['agents'])
+
+    run_cli_harness(tmp_path, scenario, fake_cli=False)
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
+    from app_api_helpers import wait_idle
+
+    async def scenario(client, runtime):
+        status, created = await api(client, 'POST', '/api/agent/sessions', {
+            'skills': [], 'agent': {'kind': 'cli', 'cli': cli}})
+        assert status == 201
+        sid = created['id']
+        status, _ = await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {
+            'prompt': 'hello offline', 'route': {'cli': cli}})
+        assert status == 202
+        assert await wait_idle(runtime, sid) == 'completed'
+        events = runtime.store.events(sid)
+        kinds = {event['type'] for event in events}
+        assert {'user', 'thought', 'assistant_delta', 'assistant', 'tool_start', 'tool_end',
+                'usage', 'finish'} <= kinds
+        answer = [event['data']['text'] for event in events if event['type'] == 'assistant'][-1]
+        assert answer == f'Hello from fake {cli}. You said: hello offline'
+        assert not any(event['type'] == 'error' for event in events)
+        # The second call must use the saved native CLI session, not start a new conversation.
+        config = runtime.store.get(sid)['config']
+        session_before = config['cliAgentState']['sessions'][cli]
+        assert session_before
+        status, _ = await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {
+            'prompt': 'second offline request'})
+        assert status == 202
+        assert await wait_idle(runtime, sid) == 'completed'
+        assert runtime.store.get(sid)['config']['cliAgentState']['sessions'][cli] == session_before
+        final = [event['data']['text'] for event in runtime.store.events(sid)
+                 if event['type'] == 'assistant'][-1]
+        assert final == f'Hello from fake {cli}. You said: second offline request'
+
+    run_cli_harness(tmp_path, scenario)
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+def test_cli_api_failure_and_stop_leave_session_quiescent(tmp_path, cli):
+    from app_api_helpers import wait_idle
+
+    async def scenario(client, runtime):
+        _, created = await api(client, 'POST', '/api/agent/sessions', {
+            'skills': [], 'agent': {'kind': 'cli', 'cli': cli}})
+        sid = created['id']
+        await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {'prompt': 'fail please'})
+        assert await wait_idle(runtime, sid) == 'error'
+        assert any(event['type'] == 'error' for event in runtime.store.events(sid))
+        thought_count = sum(event['type'] == 'thought' for event in runtime.store.events(sid))
+        await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {'prompt': 'slow please'})
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        # Wait for real JSONL, proving the subprocess has started before sending Stop.
+        while loop.time() < deadline:
+            if sum(event['type'] == 'thought' for event in runtime.store.events(sid)) > thought_count:
+                break
+            await asyncio.sleep(0.02)
+        else:
+            raise AssertionError('slow subprocess never emitted its initial reasoning')
+        assert runtime.store.get(sid)['status'] == 'running'
+        status, _ = await api(client, 'POST', f'/api/agent/sessions/{sid}/stop')
+        assert status == 200
+        assert await wait_idle(runtime, sid) != 'running'
+        # A normal request after Stop proves the runner released the session and process.
+        await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {'prompt': 'hello after stop'})
+        assert await wait_idle(runtime, sid) == 'completed'
+
+    run_cli_harness(tmp_path, scenario)

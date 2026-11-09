@@ -9,6 +9,7 @@ desktop control/input hooks are off, and no router or provider is ever called.
                                        [--origins http://localhost:5173,...]
                                        [--box up|down|no-docker] [--box-delay 1.0]
                                        [--model scripted|direct] [--fake-upstream 3153]
+                                       [--fake-cli]
 
 Provider routes (`/api/agent/providers*`) always work and store into `<data>/profile`.
 `--fake-upstream PORT` serves a fake OpenAI-compatible API on `http://127.0.0.1:PORT/v1` (any
@@ -522,7 +523,7 @@ def fake_box_controller(monitor, delay=1.0, daemon=True):
 
 
 def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True, gateway='scripted',
-          provider_transport=None):
+          provider_transport=None, fake_cli=False):
     """Build `(app, runtime)`; importable by tests (`importlib` on this file).
 
     `gateway='direct'` replaces the scripted model with the real `ProviderClient` over the provider
@@ -572,6 +573,13 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
             return None
 
     executor.workspace_for = workspace_for
+    from agentbox.cli_agents.scan import CliScanner
+    # An empty explicit command map disables host CLI discovery for ordinary fake tests.
+    # Opting in still runs only this repository's deterministic offline subprocess.
+    fake_command = str((ROOT / 'scripts' / 'fake-coding-cli.py').resolve())
+    commands = {cli: [sys.executable, fake_command, cli]
+                for cli in ('claude', 'codex', 'opencode')} if fake_cli else {}
+    runtime.cli_scanner = CliScanner(commands=commands)
     return create_app(runtime), runtime
 
 
@@ -688,6 +696,8 @@ def main(argv=None):
     parser.add_argument('--fake-upstream', type=int, default=None, metavar='PORT',
                         help='also serve a fake OpenAI-compatible upstream on 127.0.0.1:PORT '
                              '(base URL http://127.0.0.1:PORT/v1, any non-empty key)')
+    parser.add_argument('--fake-cli', action='store_true',
+                        help='expose offline Claude, Codex and OpenCode subprocess fixtures')
     args = parser.parse_args(argv)
     if args.port in (3100, 3101, 3102) or args.fake_upstream in (3100, 3101, 3102):
         parser.error('refusing to bind a port of the real stack; use e.g. 3112')
@@ -699,7 +709,8 @@ def main(argv=None):
     from aiohttp import web
 
     app, _runtime = build(data, box_up=args.box == 'up', box_delay=args.box_delay,
-                          docker_running=args.box != 'no-docker', gateway=args.model)
+                          docker_running=args.box != 'no-docker', gateway=args.model,
+                          fake_cli=args.fake_cli)
     if args.fake_upstream:
         upstream_runner = []
 

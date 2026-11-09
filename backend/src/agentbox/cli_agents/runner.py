@@ -1,0 +1,291 @@
+"""Bounded non-interactive CLI turns using the normal session event store.
+
+No CLI output, exception text, arguments or environment are logged: stderr can contain
+credentials or echoed prompts. Only normalized conversation events enter the transcript.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from .adapters import get_adapter
+from .process import terminate_tree
+
+
+class CliAgentError(ValueError):
+    def __init__(self, code, message, status=400):
+        self.code, self.message, self.status = code, message, status
+        super().__init__(f'{code}: {message}')
+
+
+def cli_route(body, config):
+    """Explicit turn routes win; otherwise continue the session's selected agent."""
+    route = body.get('route')
+    if route is not None:
+        return route if isinstance(route, dict) and 'cli' in route else None
+    if isinstance(config.get('route'), dict) and 'cli' in config['route']:
+        return config['route']
+    agent = config.get('agent')
+    if isinstance(agent, dict) and agent.get('kind') == 'cli':
+        return {k: agent[k] for k in ('cli', 'modelId') if k in agent}
+    return None
+
+
+def validate_route(route):
+    if not isinstance(route, dict) or set(route) - {'cli', 'modelId'}:
+        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'CLI routes accept cli and optional modelId only.')
+    cli = route.get('cli')
+    if cli not in ('claude', 'codex', 'opencode'):
+        raise CliAgentError('CLI_AGENT_UNSUPPORTED', 'This CLI has no execution adapter in this build.')
+    model = route.get('modelId')
+    if model is not None and (not isinstance(model, str) or not model.strip() or
+                              len(model) > 256 or any(ord(c) < 32 for c in model)):
+        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'modelId must be a non-empty model identifier.')
+    return {k: route[k] for k in ('cli', 'modelId') if route.get(k) is not None}
+
+
+class CliRunner:
+    def __init__(self, runtime, *, scanner=None, timeout=600, output_limit=8 * 1024 * 1024,
+                 line_limit=1024 * 1024):
+        self.runtime = runtime
+        self.scanner = scanner
+        self.timeout, self.output_limit, self.line_limit = timeout, output_limit, line_limit
+        self.tasks, self.processes, self.locks = {}, {}, {}
+
+    def _scanner(self):
+        if self.scanner is not None:
+            return self.scanner
+        from ..api.routes_cli_agents import scanner_for
+        return scanner_for(self.runtime)
+
+    def _binding(self, sid, config):
+        from ..api.app_surface import binding_of
+        binding = binding_of(self.runtime, sid, config)
+        if binding.get('mode') != 'host':
+            raise CliAgentError('CLI_AGENT_UNSUPPORTED_IN_BOX', 'CLI agents currently require a Local (host) session.', 409)
+        workspace = binding.get('workspace')
+        registry = getattr(self.runtime, 'machine_registry', None)
+        if registry is not None:
+            try:
+                project = registry.project(binding.get('projectId'))
+                if project['path'] != workspace:
+                    raise ValueError()
+            except Exception:
+                raise CliAgentError('CLI_AGENT_PROJECT_REQUIRED', 'Select an available host project folder.', 409) from None
+        if not workspace or not Path(workspace).is_dir():
+            raise CliAgentError('CLI_AGENT_PROJECT_REQUIRED', 'Select an available host project folder.', 409)
+        return str(Path(workspace).resolve())
+
+    def _mode(self, sid):
+        executor = self.runtime.executor
+        # Same policy hierarchy used by host tools and /permissions. Absence is restrictive.
+        reader = getattr(executor, 'policy_for_session', None)
+        policy = reader(sid) if callable(reader) else None
+        if policy is None:
+            reader = getattr(executor, 'permissions_policy', None)
+            policy = reader() if callable(reader) else getattr(executor, 'policy', None)
+        if policy is not None:
+            policy.reload()
+        mode = policy.mode_value() if policy is not None else 'ask'
+        return mode if mode in ('ask', 'auto', 'advance', 'full-machine') else 'ask'
+
+    async def submit(self, sid, body):
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            session = self.runtime.store.get(sid)
+            route = validate_route(cli_route(body, session['config']))
+            prompt = body.get('prompt')
+            if not isinstance(prompt, str) or not prompt.strip():
+                raise CliAgentError('CLI_AGENT_PROMPT_REQUIRED', 'A non-empty prompt is required.')
+            if len(prompt.encode('utf-8')) > 512 * 1024:
+                raise CliAgentError('CLI_AGENT_PROMPT_LIMIT', 'Prompt exceeds 512 KiB.')
+            if any(body.get(k) for k in ('image', 'images', 'attachments')):
+                raise CliAgentError('CLI_AGENT_ATTACHMENTS_UNSUPPORTED', 'CLI turns currently accept text only.')
+            cwd = self._binding(sid, session['config'])
+            invocation = body.get('invocationId')
+            if invocation is not None and (not isinstance(invocation, str) or not invocation or len(invocation) > 256):
+                raise CliAgentError('CLI_AGENT_INVOCATION_INVALID', 'invocationId must be a non-empty string up to 256 characters.')
+            state = session['config'].get('cliAgentState') or {}
+            digest = hashlib.sha256(json.dumps([prompt, route], sort_keys=True).encode()).hexdigest()
+            prior = (state.get('invocations') or {}).get(invocation) if invocation else None
+            if prior:
+                if prior != digest:
+                    raise CliAgentError('INVOCATION_CONFLICT', 'invocationId already belongs to another turn.', 409)
+                return {'sessionId': sid, 'status': session['status'], 'duplicate': True}
+            if session['status'] in ('running', 'awaiting_decision') or sid in self.runtime.tasks:
+                task = self.runtime.tasks.get(sid)
+                if task is None or not task.done():
+                    raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
+            try:
+                command = await self._scanner().command(route['cli'])
+            except ValueError:
+                raise CliAgentError('CLI_AGENT_UNAVAILABLE', 'CLI is unavailable; scan installed CLI agents again.', 409) from None
+            scanner = self._scanner()
+            snapshot = await scanner.scan() if hasattr(scanner, 'scan') else {'agents': []}
+            version = next((a['version'] for a in snapshot['agents'] if a['id'] == route['cli']), None)
+            adapter = get_adapter(route['cli'], version=version)
+            mode = self._mode(sid)
+            resume = (state.get('sessions') or {}).get(route['cli'])
+            try:
+                args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode)
+                env = dict(os.environ)
+                env.update(adapter.env(mode))
+            except ValueError:
+                raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
+            # CLI discovery awaits: a normal turn could have started meanwhile.
+            session = self.runtime.store.get(sid)
+            if session['status'] in ('running', 'awaiting_decision'):
+                raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
+            config = session['config']
+            config['route'] = route
+            state = config.setdefault('cliAgentState', {})
+            if invocation:
+                state.setdefault('invocations', {})[invocation] = digest
+            self.runtime.store.update_config(sid, config)
+            messages = session['messages'] + [{'role': 'user', 'content': prompt}]
+            self.runtime.store.save(sid, messages, 'running')
+            turn = self.runtime.store.begin_turn(sid)
+            self.runtime.store.emit(sid, 'user', {'text': prompt, 'turnId': turn, 'invocationId': invocation})
+            self.runtime.store.emit(sid, 'turn_start', {'turnId': turn, 'step': 1, 'route': route,
+                                                      'cli': route['cli'], 'permissionMode': mode})
+            task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn, config))
+            self.tasks[sid] = task
+            self.runtime.tasks[sid] = task
+
+            def done(completed):
+                if self.tasks.get(sid) is completed:
+                    self.tasks.pop(sid, None)
+                if self.runtime.tasks.get(sid) is completed:
+                    self.runtime.tasks.pop(sid, None)
+            task.add_done_callback(done)
+            # Enter the try/finally before an immediate Stop can cancel this task.
+            await asyncio.sleep(0)
+            return {'sessionId': sid, 'status': 'running'}
+
+    async def _run(self, sid, prompt, args, env, cwd, adapter, turn, config):
+        started, status, failure = time.monotonic(), 'completed', None
+        process = None
+        readers = []
+        size = 0
+        store = self.runtime.store
+
+        def emit(kind, data):
+            store.emit(sid, kind, data)
+
+        def remember_session():
+            if adapter.session_id:
+                current = store.get(sid)['config']
+                sessions = current.setdefault('cliAgentState', {}).setdefault('sessions', {})
+                if sessions.get(config['route']['cli']) != adapter.session_id:
+                    sessions[config['route']['cli']] = adapter.session_id
+                    store.update_config(sid, current)
+
+        async def read_pipe(pipe, parse):
+            nonlocal size
+            while True:
+                try:
+                    line = await pipe.readline()
+                except ValueError:
+                    raise CliAgentError('CLI_AGENT_OUTPUT_LIMIT', 'CLI output line exceeds the limit.') from None
+                if not line:
+                    return
+                size += len(line)
+                if size > self.output_limit or len(line) > self.line_limit:
+                    raise CliAgentError('CLI_AGENT_OUTPUT_LIMIT', 'CLI output exceeds the limit.')
+                if not parse or not line.strip():
+                    continue
+                try:
+                    value = json.loads(line)
+                    if not isinstance(value, dict):
+                        raise ValueError()
+                    for kind, data in adapter.feed(value):
+                        if kind == 'usage':
+                            data = {'usage': data, 'target': {'cli': config['route']['cli']}}
+                        emit(kind, data)
+                    remember_session()
+                except (ValueError, TypeError, KeyError):
+                    raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI returned invalid JSON stream data.') from None
+
+        async def execute():
+            nonlocal process, readers
+            options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+            # Shield spawn so cancellation never loses a process created by the OS.
+            spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+                *args, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                limit=self.line_limit + 1, **options))
+            try:
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                process = await spawn
+                self.processes[sid] = process
+                raise
+            self.processes[sid] = process
+            readers = [asyncio.create_task(read_pipe(process.stdout, True)),
+                       asyncio.create_task(read_pipe(process.stderr, False))]
+            process.stdin.write(prompt.encode('utf-8'))
+            try:
+                await process.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            process.stdin.close()
+            await asyncio.gather(*readers, process.wait())
+            if process.returncode:
+                raise CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {process.returncode}.')
+            if adapter.failed:
+                raise CliAgentError('CLI_AGENT_FAILED', 'CLI reported that the turn failed.')
+            if not adapter.completed:
+                raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI stream ended without a completed turn.')
+
+        try:
+            timeout = min(self.timeout, config.get('deadlineSeconds', self.timeout))
+            await asyncio.wait_for(execute(), timeout)
+        except asyncio.CancelledError:
+            status = 'stopped'
+        except asyncio.TimeoutError:
+            status, failure = 'error', ('CLI_AGENT_TIMEOUT', 'CLI turn exceeded its time limit.')
+        except CliAgentError as exc:
+            status, failure = 'error', (exc.code, exc.message)
+        except Exception:
+            status, failure = 'error', ('CLI_AGENT_PROCESS', 'Unable to run the CLI process.')
+        finally:
+            if process is not None:
+                try:
+                    await terminate_tree(process)
+                except (OSError, asyncio.TimeoutError):
+                    pass
+            for task in readers:
+                if not task.done():
+                    task.cancel()
+            if readers:
+                await asyncio.gather(*readers, return_exceptions=True)
+            self.processes.pop(sid, None)
+            remember_session()
+            messages = store.get(sid)['messages']
+            if adapter.text:
+                messages.append({'role': 'assistant', 'content': adapter.text})
+                emit('assistant', {'text': adapter.text, 'final': True})
+            store.save(sid, messages, status)
+            emit('turn_end', {'turnId': turn, 'step': 1, 'status': status,
+                              'durationMs': int((time.monotonic() - started) * 1000)})
+            if failure:
+                emit('error', {'code': failure[0], 'message': failure[1], 'error': failure[1]})
+            else:
+                emit('finish', {'status': status})
+
+    async def stop(self, sid):
+        task = self.tasks.get(sid)
+        if task is None:
+            return False
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        return True
+
+    async def close(self):
+        for sid in list(self.tasks):
+            await self.stop(sid)
