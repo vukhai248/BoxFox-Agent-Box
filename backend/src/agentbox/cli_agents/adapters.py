@@ -34,6 +34,8 @@ class Adapter:
     def __init__(self) -> None:
         self.session_id: str | None = None
         self.text = ''
+        # Text since the last tool call: what the app shows as the current step.
+        self.step_text = ''
         self.usage: dict | None = None
         self.failed = False
         self.error = ''
@@ -80,6 +82,7 @@ class Adapter:
             return []
         if not thought:
             self.text += tail
+            self.step_text += tail
         return [('thought' if thought else 'assistant_delta', {'text': tail})]
 
     def _tool(self, tool_id: str, name: str, args: Any, result: Any = None, *, ended: bool = False) -> list[Event]:
@@ -88,6 +91,7 @@ class Adapter:
         events: list[Event] = []
         if tool_id not in self._tools:
             self._tools[tool_id] = name
+            self.step_text = ''
             events.append(('tool_start', {'id': tool_id, 'name': name, 'args': args}))
         if ended and tool_id not in self._ended:
             self._ended.add(tool_id)
@@ -190,7 +194,9 @@ class ClaudeAdapter(Adapter):
 class CodexAdapter(Adapter):
     def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
         self._mode(mode)
-        args = ['exec', '--json']
+        # BoxFox already asks the owner to trust the project folder; Codex's own
+        # git/trust gate would refuse non-git folders. It does not widen permissions.
+        args = ['exec', '--json', '--skip-git-repo-check']
         if mode == 'full-machine':
             args += ['--dangerously-bypass-approvals-and-sandbox']
         else:

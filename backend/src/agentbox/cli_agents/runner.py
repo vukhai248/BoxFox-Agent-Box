@@ -277,7 +277,10 @@ class CliRunner:
             messages = store.get(sid)['messages']
             if adapter.text:
                 messages.append({'role': 'assistant', 'content': adapter.text})
-                emit('assistant', {'text': adapter.text, 'final': True})
+                # Like a normal turn, the final event carries the last step's text only;
+                # the whole reply would be appended again by clients that track steps.
+                if adapter.step_text:
+                    emit('assistant', {'text': adapter.step_text, 'final': True})
             store.save(sid, messages, status)
             emit('turn_end', {'turnId': turn, 'step': 1, 'status': status,
                               'durationMs': int((time.monotonic() - started) * 1000)})
