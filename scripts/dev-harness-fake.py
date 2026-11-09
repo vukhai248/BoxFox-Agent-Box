@@ -6,7 +6,8 @@ every directory the harness could write to is redirected into `--data` (default:
 desktop control/input hooks are off, and no router or provider is ever called.
 
     python scripts/dev-harness-fake.py --port 3112 [--data <dir>] [--token <t> | --no-token]
-                                       [--origins http://localhost:5173,...] [--box up|down]
+                                       [--origins http://localhost:5173,...]
+                                       [--box up|down|no-docker] [--box-delay 1.0]
 
 On start it prints the base URL and the token. Clients authenticate with
 `Authorization: Bearer <token>` (or `?token=<token>` for EventSource); the old
@@ -23,6 +24,15 @@ The scripted model reacts to keywords in the LAST user message (case-insensitive
                   approver does (`runtime.decision(session, 'request_approval', ...)`), so a
                   `decision_requested` kind=approval appears mid-tool; approve -> fake output
     tool       -> `file_read` handled by the fake executor, then an answer
+    plan       -> `write_plan`: the fake executor writes `.plans/vN-tidy-readme.md` into the session's
+                  folder (real `plan_written` event; `/machines/projects/{pid}/plans` lists it)
+    graph      -> `work_graph action=create` (2 build nodes), then `action=submit`: a real Work
+                  Graph run waiting in `awaiting_approval` with a `decision_requested` (workRunId)
+    delegate   -> `delegate_task role=explore`: a real child session (`child` started/completed)
+    research   -> seeds a completed research job (questions, findings, a dossier file) and emits
+                  `research_run` + `research_report` (via a `file_read fake://research` tool card)
+    design     -> seeds a completed design run (canvas scene, report) and emits `design_run` +
+                  `design_report` (via a `file_read fake://design` tool card)
     (default)  -> a short streamed markdown answer with a short `thought`
 
 Every reply streams through `on_thought`/`on_content`, so `thought` and `assistant_delta` events
@@ -108,7 +118,8 @@ def conversation_state(messages):
     return prompt, follow_up, tool_result
 
 
-KEYWORDS = ('fail', 'slow', 'interview', 'ask', 'approve', 'run', 'tool')
+KEYWORDS = ('fail', 'slow', 'interview', 'ask', 'approve', 'run', 'tool',
+            'plan', 'graph', 'delegate', 'research', 'design')
 
 
 def keyword(prompt):
@@ -167,6 +178,13 @@ class ScriptedModel:
     async def complete(self, messages, tools, route, max_tokens=4096, on_thought=None, on_content=None, **_):
         prompt, follow_up, tool_result = conversation_state(messages)
         word = keyword(prompt)
+        scripted = work_script(prompt, word, follow_up, tool_result)
+        if scripted is not None:
+            thought, calls, answer = scripted
+            await self._stream(on_thought, thought, pieces=4)
+            if answer:
+                await self._stream(on_content, answer)
+            return response(answer, calls)
         if word == 'fail':
             await self._stream(on_thought, 'About to fail on purpose.', pieces=3)
             raise RuntimeError('Router HTTP 400: FAKE_MODEL_FAILURE the scripted model was asked to fail')
@@ -209,9 +227,183 @@ class ScriptedModel:
         return response(answer)
 
 
+# ---- work surfaces: plan, work graph, sub-agents, research, design ------------------------------
+
+#: Marker of the brief `delegate_task` gives a child; a child always answers with canned findings
+#: (its brief mentions words like "plan" that must not trigger the keywords above).
+CHILD_BRIEF_MARKER = 'Result contract (the parent needs exactly this back)'
+
+FAKE_PLAN = """# Tidy the README
+
+## Goal
+Make the README of the fake workspace shorter and easier to scan.
+
+## Steps
+1. Run `cat README.md` — expected: the list of its sections.
+2. Rewrite the intro in three sentences, then run `grep -c . README.md` — expected: at most 40.
+3. Move the install notes under one `## Install` heading — expected: `grep -c "## Install" README.md` prints 1.
+
+## Verification
+Run `python -m pytest -q` — expected: all tests pass and `README.md` has at most 40 lines.
+
+## Risks
+- The shorter intro may drop a detail someone relies on.
+"""
+
+FAKE_GRAPH_NODES = [
+    {'id': 'read', 'kind': 'build', 'title': 'Read the README',
+     'goal': 'Read README.md and list what each section says', 'dependsOn': [],
+     'acceptance': ['every section is listed'], 'tests': ['python -m pytest -q']},
+    {'id': 'edit', 'kind': 'build', 'title': 'Shorten the intro',
+     'goal': 'Shorten the README intro to three sentences', 'dependsOn': ['read'],
+     'acceptance': ['the intro has three sentences'], 'tests': ['python -m pytest -q']},
+]
+
+
+def work_script(prompt, word, follow_up, tool_result):
+    """`(thought, tool_calls, answer)` for the work-surface keywords, else `None`."""
+    if CHILD_BRIEF_MARKER in prompt:
+        if follow_up:
+            return None
+        return ('Working on the brief from the parent.', None,
+                '## Findings\n- The README has one heading and one line.\n\n## Evidence\n- `README.md:1`\n\n'
+                '## Verification performed\n- Read the file.\n\n## Limitations & open questions\n- None.')
+    if word in ('plan', 'graph', 'delegate', 'research', 'design') and not follow_up \
+            and (re.search(r'\b[A-Z]{2,}(?:_[A-Z0-9]+)+\b', prompt) or prompt.lstrip().startswith('[Tab ')):
+        # A harness nudge (e.g. PLAN_VERDICT_NUDGE) or a Plan-tab wake turn speaking as the user:
+        # acknowledge, do not repeat.
+        return ('The harness left a note.', None, 'Noted. The result is ready for your review.')
+    if word == 'plan' and not follow_up:
+        return ('The owner wants a plan first.', [tool_call('write_plan', {
+            'slug': 'tidy-readme', 'title': 'Tidy the README', 'markdown': FAKE_PLAN})], '')
+    if word == 'graph':
+        if not follow_up:
+            return ('I will break this into a Work Graph.', [tool_call('work_graph', {
+                'action': 'create', 'title': 'Tidy README', 'goal': 'Tidy the README of the fake workspace',
+                'flow': 'mixed', 'nodes': FAKE_GRAPH_NODES})], '')
+        if '"drafting"' in tool_result:
+            return ('The graph is ready; ask the owner to approve it.', [tool_call('work_graph', {
+                'action': 'submit', 'summary': 'Two small steps on README.md.'})], '')
+        return None
+    if word == 'delegate' and not follow_up:
+        return ('A helper can read the README.', [tool_call('delegate_task', {
+            'role': 'explore', 'goal': 'Summarize the README file for the parent session',
+            'expect': 'A short summary with file:line evidence'})], '')
+    if word in ('research', 'design') and not follow_up:
+        return (f'Recording a {word} result.', [tool_call('file_read', {'path': f'fake://{word}'})], '')
+    return None
+
+
+class WorkSurfaces:
+    """Fake-executor side of the work surfaces: plan files, plan index, seeded research/design."""
+
+    #: `sid -> Path | None`: the folder of a host session (set by `build`).
+    workspace_for = staticmethod(lambda sid: None)
+
+    async def work_execute(self, name, args, session):
+        if name == 'write_plan':
+            return self.write_plan(args, session)
+        if name == 'file_read' and str(args.get('path') or '') == 'fake://research':
+            return self.seed_research(session)
+        if name == 'file_read' and str(args.get('path') or '') == 'fake://design':
+            return self.seed_design(session)
+        return None
+
+    def write_plan(self, args, session):
+        root = self.workspace_for(session)
+        slug = str(args.get('slug') or 'plan')
+        directory = str(args.get('directory') or '').strip('/')
+        folder = (root / '.plans' / directory) if root else None
+        version = args.get('version')
+        if not isinstance(version, int) or version < 1:
+            taken = [int(m.group(1)) for m in (re.match(r'v(\d+)-' + re.escape(slug) + r'\.md$', p.name)
+                                                for p in (folder.glob('v*.md') if folder and folder.is_dir() else []))
+                     if m]
+            version = max(taken, default=0) + 1
+        relative = '.plans/' + (directory + '/' if directory else '') + f'v{version}-{slug}.md'
+        markdown = str(args.get('markdown') or '')
+        if root:
+            target = root / relative
+            if target.exists():
+                return {'is_error': True, 'errorCode': 'PLAN_VERSION_TAKEN', 'error': f'{relative} exists'}
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(markdown, encoding='utf-8')
+        return {'content': f'Plan written to {relative}', 'relativePath': relative, 'version': version,
+                'slug': slug, 'title': args.get('title') or slug, 'bytes': len(markdown.encode('utf-8'))}
+
+    async def work_request(self, path, body=None, session=None):
+        """`/__box/plans*` from the session's folder, like the host executor (`host_executor.request`)."""
+        from urllib.parse import parse_qs, urlsplit
+        from agentbox.sandbox import host_plans
+        root = self.workspace_for(session) if session else None
+        parsed = urlsplit(str(path or ''))
+        route = parsed.path.rstrip('/')
+        if root is None or body is not None:
+            return {}
+        if route in ('/__box/plans', '/__box/plans/index'):
+            return await asyncio.to_thread(host_plans.plan_manifest, root)
+        if route == '/__box/plans/content':
+            query = parse_qs(parsed.query)
+            return await asyncio.to_thread(host_plans.plan_document, root, query.get('identity', [''])[0],
+                                           query.get('version', [''])[0])
+        return {}
+
+    def seed_research(self, sid):
+        store = self.runtime.store
+        research_id = 'r-' + secrets.token_hex(4)
+        root = self.workspace_for(sid)
+        relative = f'.research/{research_id}/v1.md'
+        report = ('# Local full-text search options\n\nSQLite FTS5 is enough for a few thousand sessions; '
+                  'Tantivy is faster on large logs but adds a native dependency.\n')
+        if root:
+            (root / relative).parent.mkdir(parents=True, exist_ok=True)
+            (root / relative).write_text(report, encoding='utf-8')
+        state = {'goal': 'Compare local full-text search options for session history',
+                 'question': 'Which local search engine fits the session history?',
+                 'questions': [
+                     {'id': 'q1', 'text': 'How fast is SQLite FTS5 on 10k sessions?', 'importance': 'high',
+                      'doneWhen': '', 'status': 'answered'},
+                     {'id': 'q2', 'text': 'Does Tantivy need a native build on Windows?', 'importance': 'medium',
+                      'doneWhen': '', 'status': 'unexplored'}],
+                 'findings': ['SQLite FTS5 answers prefix queries on 10k rows in under 5 ms.',
+                              'Tantivy ships prebuilt wheels for Windows x64.'],
+                 'methods': ['web'], 'branches': [], 'blockedSources': [], 'tier': 1, 'budgetSeconds': 600,
+                 'phase': 'done', 'origin': 'main', 'background': False, 'output': 'report'}
+        store.research_job_save(research_id, sid, state, status='completed')
+        store.record_dossier(sid, research_id, 1, relative, rows=2, bytes=len(report))
+        job = store.research_job(research_id)
+        store.emit(sid, 'research_run', {'researchId': research_id, 'status': 'completed', 'phase': 'done',
+                                         'background': False, 'revision': job['revision']})
+        store.emit(sid, 'research_report', {'researchId': research_id, 'version': 1, 'path': relative,
+                                            'labels': [], 'summary': f'{research_id} v1 · completed'})
+        return {'content': f'(fake) research {research_id} completed; report at {relative}'}
+
+    def seed_design(self, sid):
+        store = self.runtime.store
+        design_id = 'd-' + secrets.token_hex(4)
+        nodes = [{'id': 'n1', 'kind': 'card', 'x': 0, 'y': 0, 'width': 240, 'height': 160,
+                  'title': 'Login screen', 'body': 'Email, password, one primary button'},
+                 {'id': 'n2', 'kind': 'shape', 'shape': 'rect', 'x': 280, 'y': 0, 'width': 200, 'height': 120,
+                  'title': 'Error state', 'body': 'Inline message under the field'}]
+        state = {'goal': 'Redesign the login screen', 'phase': 'done', 'origin': 'main', 'background': False,
+                 'brief': {'goal': 'Redesign the login screen', 'audience': 'returning users'},
+                 'canvasScene': {'version': 1, 'nodes': nodes, 'connectors': [], 'strokes': []},
+                 'canvasSeq': 1, 'canvasActor': 'agent',
+                 'review': {'version': 'v1', 'verdict': 'ok'}}
+        store.design_job_save(design_id, sid, state, status='completed')
+        job = store.design_job(design_id)
+        store.emit(sid, 'design_run', {'designId': design_id, 'status': 'completed', 'phase': 'done',
+                                       'background': False, 'revision': job['revision'], 'origin': 'main',
+                                       'step': 'done'})
+        store.emit(sid, 'design_report', {'designId': design_id, 'version': 1,
+                                          'path': f'.design/{design_id}/v1.md', 'branch': None, 'labels': [],
+                                          'summary': 'Two screens: the login form and its error state.'})
+        return {'content': f'(fake) design {design_id} completed with 2 canvas nodes'}
+
+
 # ---- fake executor -------------------------------------------------------------------------------
 
-class FakeExecutor:
+class FakeExecutor(WorkSurfaces):
     """Serves both the host route (via a patched `SessionMachineExecutor.host`) and Docker sessions."""
 
     def __init__(self):
@@ -235,6 +427,9 @@ class FakeExecutor:
 
     async def execute(self, name, args, session, **_identity):
         self.calls.append((name, args, session))
+        handled = await self.work_execute(name, args, session)
+        if handled is not None:
+            return handled
         if name in ('session_ensure', 'journal_append', 'checkpoint_write', 'captures_prune',
                     'uploads_prune'):
             return {'ok': True}
@@ -251,7 +446,7 @@ class FakeExecutor:
         return {'content': f'(fake) {name} ok'}
 
     async def request(self, path, body=None, session=None):
-        return {}
+        return await self.work_request(path, body, session)
 
     async def cleanup(self, sid):
         return True
@@ -277,7 +472,50 @@ class FakeBoxMonitor:
         return result
 
 
-def build(data: Path, box_up=True, model=None):
+class FakeDocker:
+    """Fake `docker` for `POST /api/agent/box`: the REAL `BoxController` runs with this runner.
+
+    `info` fails when `daemon` is False (=> 503 BOX_UNAVAILABLE "Docker is not running");
+    `compose up -d` / `restart` / `down` take ~`delay` s and flip the fake Box up/down.
+    Nothing touches Docker. `calls` records every argument list (tests).
+    """
+
+    def __init__(self, monitor, delay=1.0, daemon=True):
+        self.monitor = monitor
+        self.delay = delay
+        self.daemon = daemon
+        self.calls = []
+
+    async def __call__(self, args, cwd, timeout, env):
+        argv = list(args[1:])
+        self.calls.append(argv)
+        if argv[:1] == ['info']:
+            return (0, 'Server Version: fake') if self.daemon else                 (1, 'failed to connect to the docker API (fake)')
+        if argv[:1] == ['compose']:
+            await asyncio.sleep(self.delay)
+            verb = argv[1] if len(argv) > 1 else ''
+            if verb in ('up', 'restart'):
+                self.monitor.up = True
+            elif verb == 'down':
+                self.monitor.up = False
+            return 0, f'fake compose {verb}'
+        return 0, ''
+
+
+def fake_box_controller(monitor, delay=1.0, daemon=True):
+    from agentbox.sandbox.box_control import BoxController, Timeouts
+
+    async def probe():
+        return await monitor.reachable(fresh=True)
+
+    compose_dir = ROOT / 'deploy' / 'docker'
+    ctrl = BoxController(probe=probe, compose_dir=compose_dir, docker='docker (fake)',
+                         runner=FakeDocker(monitor, delay=delay, daemon=daemon),
+                         timeouts=Timeouts(health=10), poll_seconds=0.05)
+    return ctrl
+
+
+def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True):
     """Build `(app, runtime)`; importable by tests (`importlib` on this file)."""
     from agentbox.agent_core.runtime import HarnessRuntime
     from agentbox.api.server import create_app
@@ -291,8 +529,10 @@ def build(data: Path, box_up=True, model=None):
     executor = FakeExecutor()
     runtime = HarnessRuntime(SessionStore(profile / 'sessions.sqlite'), executor, model or ScriptedModel())
     executor.runtime = runtime
+    box_monitor = FakeBoxMonitor(box_up)
+    runtime.box_controller = fake_box_controller(box_monitor, delay=box_delay, daemon=docker_running)
     registry = attach(runtime, profile, default_mode='host', default_workspace=workspace,
-                      desktop=None, overlay=None, docker=executor, box_monitor=FakeBoxMonitor(box_up))
+                      desktop=None, overlay=None, docker=executor, box_monitor=box_monitor)
     machine = runtime.executor
 
     def fake_host(sid):
@@ -305,6 +545,14 @@ def build(data: Path, box_up=True, model=None):
         return executor, registry.project(binding['projectId'])
 
     machine.host = fake_host
+
+    def workspace_for(sid):
+        try:
+            return Path(fake_host(sid)[1]['path'])
+        except Exception:
+            return None
+
+    executor.workspace_for = workspace_for
     return create_app(runtime), runtime
 
 
@@ -316,8 +564,13 @@ def main(argv=None):
     parser.add_argument('--no-token', action='store_true', help='run without token auth')
     parser.add_argument('--origins', default=None,
                         help='comma-separated UI origins for CORS (sets BOXFOX_UI_ORIGINS)')
-    parser.add_argument('--box', choices=('up', 'down'), default='up',
-                        help='what the fake Box status reports (down => BOX_UNAVAILABLE)')
+    parser.add_argument('--box', choices=('up', 'down', 'no-docker'), default='up',
+                        help='initial fake Box status (down => BOX_UNAVAILABLE); POST /api/agent/box '
+                             '{action: start|stop|restart} flips it after --box-delay s (fake docker, '
+                             'never the real one); no-docker => the box is down and start/stop fail '
+                             'with 503 BOX_UNAVAILABLE "Docker is not running"')
+    parser.add_argument('--box-delay', type=float, default=1.0,
+                        help='seconds a fake Box start/stop takes (default 1)')
     args = parser.parse_args(argv)
     if args.port in (3100, 3101, 3102):
         parser.error('refusing to bind a port of the real stack; use e.g. 3112')
@@ -328,7 +581,8 @@ def main(argv=None):
     sys.path.insert(0, str(ROOT / 'backend' / 'src'))
     from aiohttp import web
 
-    app, _runtime = build(data, box_up=args.box == 'up')
+    app, _runtime = build(data, box_up=args.box == 'up', box_delay=args.box_delay,
+                          docker_running=args.box != 'no-docker')
     base = f'http://127.0.0.1:{args.port}'
     print(f'[fake-harness] base URL: {base}/api/agent', flush=True)
     print(f'[fake-harness] token: {token or "(none; use X-BoxFox-Admin: 1)"}', flush=True)

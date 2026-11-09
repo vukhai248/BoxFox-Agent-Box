@@ -7,7 +7,10 @@ One stream for every session, in global `seq` order (the events table's AUTOINCR
 
 Session list changes (status/title/metadata/creation/deletion) arrive as
 `data: {"kind":"session","session":{...}}` without an `id:` line, so they never move the client's
-resume cursor. A `: ping` comment is written every `PING_SECONDS`.
+resume cursor. Box (Docker sandbox) transitions arrive the same way (no `id:`) as
+`data: {"kind":"box","box":{...}}` (`EventHub.broadcast`; the item has the `GET /api/agent/box`
+shape with `transition: "starting"|"stopping"|null`). A `: ping` comment is written every
+`PING_SECONDS`.
 
 Wake-ups come from `SessionStore` listeners. The store may be written from worker threads
 (`asyncio.to_thread`), so `EventHub.notify` hops onto the loop with `call_soon_threadsafe`; the
@@ -34,6 +37,7 @@ class _Subscriber:
     def __init__(self):
         self.wake = asyncio.Event()
         self.dirty = set()
+        self.items = []
 
 
 class EventHub:
@@ -73,6 +77,25 @@ class EventHub:
     def session_changed(self, sid):
         """Explicit nudge for writes that bypass the store hooks (e.g. deletion)."""
         self.notify('session', sid, 'external')
+
+    def broadcast(self, item):
+        """Send `item` (a JSON-able dict with `kind`) to every open stream, without an `id:` line."""
+        loop = self.loop
+        if loop is None or self.closed or not self.subscribers:
+            return
+        if threading.get_ident() == self.loop_thread:
+            self._push(item)
+        else:
+            try:
+                loop.call_soon_threadsafe(self._push, item)
+            except RuntimeError:
+                pass
+
+    def _push(self, item):
+        for sub in self.subscribers:
+            sub.items.append(item)
+            del sub.items[:-100]  # a stalled client keeps only the latest items
+            sub.wake.set()
 
     def _dispatch(self, kind, sid, detail):
         mark = kind == 'session' or (kind == 'event' and detail in SESSION_EVENT_KINDS)
@@ -155,6 +178,11 @@ class EventHub:
                     await write('data: %s\n\n' % json.dumps({'kind': 'session', 'session': item},
                                                             ensure_ascii=False, separators=(',', ':')))
 
+            async def flush_items():
+                while sub.items:
+                    item = sub.items.pop(0)
+                    await write('data: %s\n\n' % json.dumps(item, ensure_ascii=False, separators=(',', ':')))
+
             try:
                 await write(': connected\n\n')
                 await flush_events()
@@ -170,6 +198,7 @@ class EventHub:
                         sub.wake.clear()
                         await flush_sessions()
                         await flush_events()
+                        await flush_items()
                         last_write = loop.time()
                     elif loop.time() - last_write >= PING_SECONDS:
                         await write(': ping\n\n')

@@ -1,8 +1,16 @@
 # ==============================================================================
 # BoxFox Agent Box -- All-in-One Startup Script
+#
+# Agents run on this machine (Local / host mode) by default. The Docker "Box" sandbox is optional:
+#   start.bat -Box            also start the Box container (docker compose up -d in deploy\docker)
+#   set BOXFOX_START_BOX=1    same as -Box
+#   start.bat -Rebuild        rebuild the Box image and start it (implies -Box)
+# Without -Box, Docker is not touched; a session can still pick Box and the app can start it
+# (POST /api/agent/box). The harness gets BOXFOX_EXECUTION_MODE=host unless you set it yourself.
 # ==============================================================================
 param (
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [switch]$Box
 )
 
 $ErrorActionPreference = "Continue"
@@ -34,11 +42,18 @@ if (-not $DockerCmd) {
 }
 
 # ------------------------------------------------------------------------------
-# 2. Check & Start Docker Sandbox
+# 2. Check & Start Docker Sandbox (only with -Box / BOXFOX_START_BOX=1 / -Rebuild)
 # ------------------------------------------------------------------------------
+$StartBox = $Box -or $Rebuild -or ($env:BOXFOX_START_BOX -in @('1', 'true', 'yes', 'on'))
+$DockerRunning = $false
+$DockerDir = Join-Path $RootDir "deploy\docker"
+
+if (-not $StartBox) {
+    Write-Host "[1/3] Docker Box: not started (default: agents run on this machine)." -ForegroundColor Cyan
+    Write-Host "     (Use start.bat -Box or BOXFOX_START_BOX=1 to start it, or start it from the app.)" -ForegroundColor DarkGray
+} else {
 Write-Host "[1/3] Checking Docker Sandbox status..." -ForegroundColor Cyan
 
-$DockerRunning = $false
 try {
     $dockerInfoJob = Start-Job -ScriptBlock { docker info 2>&1 }
     $finished = Wait-Job $dockerInfoJob -Timeout 4
@@ -52,8 +67,6 @@ try {
 } catch {
     $DockerRunning = $false
 }
-
-$DockerDir = Join-Path $RootDir "deploy\docker"
 
 if ($DockerRunning) {
     Write-Host "  -> Docker Desktop: RUNNING" -ForegroundColor Green
@@ -95,6 +108,7 @@ if ($DockerRunning) {
 } else {
     Write-Host "  -> [INFO] Docker Desktop is not active. Native Router still runs on the host." -ForegroundColor Yellow
     Write-Host "     (Open Docker Desktop and re-run this script anytime for Live Sandbox)" -ForegroundColor DarkGray
+}
 }
 
 Write-Host ""
@@ -175,6 +189,9 @@ try {
             $PythonCommand = Get-Command python -ErrorAction Stop
             $PythonPath = $PythonCommand.Source
         }
+        # Local (host) is the default; each session can still pick Box (Docker).
+        if (-not $env:BOXFOX_EXECUTION_MODE) { $env:BOXFOX_EXECUTION_MODE = 'host' }
+        Write-Host "  -> Harness execution mode: $($env:BOXFOX_EXECUTION_MODE)" -ForegroundColor DarkGray
         $HarnessProcess = Start-Process -FilePath $PythonPath -ArgumentList @('scripts/run-harness.py') -WorkingDirectory $RootDir -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $RouterLogDir 'harness.stdout.log') -RedirectStandardError (Join-Path $RouterLogDir 'harness.stderr.log')
         $HarnessReady = $false
         for ($Attempt = 0; $Attempt -lt 40; $Attempt++) {

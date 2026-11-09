@@ -20,6 +20,7 @@ from ..agent_core.desktop_control import DesktopControl
 from ..sandbox.host_executor import (HostExecutor, approval_options, approval_reason,
                                      approval_verdict)
 from . import app_surface
+from . import project_workspace
 from . import (route_context, routes_decisions, routes_desktop, routes_history, routes_permissions,
                routes_plans, routes_research_design, routes_sessions, routes_settings)
 # `ApiError` is what the boundary middleware maps to JSON; `HARNESS_VERSION` is re-exported
@@ -782,6 +783,9 @@ def create_app(runtime):
     app.router.add_get('/api/agent/system-log', history_routes.system_log_view)
     # Additive surface for the new app: global SSE, session metadata PATCH, Box status.
     app_surface.register(app, runtime, hub)
+    # Read-only project workspace for the new app's side pane: read, search, git status/diff.
+    if getattr(runtime, 'machine_registry', None) is not None:
+        project_workspace.register(app, runtime)
     app.on_cleanup.append(close)
     return app
 

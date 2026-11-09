@@ -5,10 +5,13 @@ Everything here is opt-in and backwards compatible:
 * token auth + CORS only take effect when `BOXFOX_HARNESS_TOKEN` is set;
 * session summaries gain fields (`title`, `pinned`, `archived`, `group`, `projectId`,
   `executionMode`) without changing any existing key;
-* `PATCH /api/agent/sessions/{sid}`, `GET /api/agent/stream`, `GET|POST /api/agent/box` are new URLs.
+* `PATCH /api/agent/sessions/{sid}`, `GET /api/agent/stream`, `GET|POST /api/agent/box` are new URLs
+  (`POST /api/agent/box {action: start|stop|restart}` drives `sandbox/box_control.py`; Box
+  transitions are pushed on the stream as `{"kind":"box","box":{...}}`).
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
 import re
@@ -241,21 +244,78 @@ def register(app, runtime, hub):
         runtime.store.set_session_meta(sid, fields)
         return web.json_response(session_view(runtime, sid))
 
-    async def box(request):
-        from ..sandbox.box_status import BoxMonitor
-        monitor = box_monitor(runtime) or BoxMonitor()
-        if request.method == 'POST':
-            # No safe programmatic start/stop exists in this repo yet (scripts/start.ps1 runs
-            # `docker compose up -d` inline). Say so explicitly instead of guessing.
-            return error('BOX_CONTROL_UNIMPLEMENTED',
-                         'starting/stopping the Box from the harness is not implemented; run '
-                         '`docker compose up -d` (or `down`) in deploy/docker, or scripts/start.ps1', 501)
-        include = request.query.get('container', '1') not in ('0', 'false')
-        status = await monitor.status(include_container=include)
+    controller_slot = []
+    push_lock = asyncio.Lock()
+
+    def box_status_view(status, controller, transition):
         registry = getattr(runtime, 'machine_registry', None)
         status['processMode'] = getattr(registry, 'process_mode', None)
-        status['canControl'] = False
-        return web.json_response(status)
+        status['canControl'] = controller.can_control()
+        status['transition'] = transition
+        status['lastAction'] = controller.last
+        return status
+
+    async def push_box(controller, transition):
+        """SSE `{"kind":"box","box":{...}}` (no `id:`), same shape as `GET /api/agent/box`."""
+        async with push_lock:  # FIFO: pushes go out in the order the transitions happened
+            from ..sandbox.box_status import BoxMonitor
+            monitor = box_monitor(runtime) or BoxMonitor()
+            try:
+                status = await monitor.status(include_container=False)
+            except Exception as exc:
+                status = {'reachable': False, 'error': type(exc).__name__}
+            hub.broadcast({'kind': 'box', 'box': box_status_view(status, controller, transition)})
+
+    def box_controller():
+        """The Box controller (`runtime.box_controller` wins, e.g. the fake harness or a test)."""
+        controller = getattr(runtime, 'box_controller', None)
+        if controller is None:
+            if not controller_slot:
+                from ..sandbox.box_control import BoxController
+                from ..sandbox.box_status import BoxMonitor
+                monitor = box_monitor(runtime) or BoxMonitor()
+
+                async def probe():
+                    return await monitor.reachable(fresh=True)
+
+                controller_slot.append(BoxController(probe=probe))
+            controller = controller_slot[0]
+
+        def changed(transition, controller=controller):
+            try:
+                asyncio.get_running_loop().create_task(push_box(controller, transition))
+            except RuntimeError:
+                pass
+
+        if not getattr(controller, '_boxfox_hub_listener', False):
+            controller.add_listener(changed)
+            controller._boxfox_hub_listener = True
+        return controller
+
+    async def box(request):
+        from ..sandbox.box_control import BOX_ACTION_INVALID, BoxControlError
+        from ..sandbox.box_status import BoxMonitor
+        controller = box_controller()
+        monitor = box_monitor(runtime) or BoxMonitor()
+        if request.method == 'POST':
+            # Authorization: the `boundary` middleware already admitted only a valid harness token
+            # or the local-admin rule (Host + X-BoxFox-Admin + Origin); nothing else reaches here.
+            try:
+                body = await request.json()
+            except ValueError:
+                return error('REQUEST_INVALID', 'body must be valid JSON', 400)
+            action = body.get('action') if isinstance(body, dict) else None
+            if action not in ('start', 'stop', 'restart'):
+                return error(BOX_ACTION_INVALID, 'action must be "start", "stop" or "restart"', 400)
+            try:
+                result = await controller.run(action)
+            except BoxControlError as exc:
+                return web.json_response(exc.body(), status=exc.status)
+            status = await monitor.status(include_container=False)
+            return web.json_response({**result, 'box': box_status_view(status, controller, None)})
+        include = request.query.get('container', '1') not in ('0', 'false')
+        status = await monitor.status(include_container=include)
+        return web.json_response(box_status_view(status, controller, controller.transition))
 
     app.router.add_patch('/api/agent/sessions/{sid}', patch_session)
     app.router.add_get('/api/agent/stream', hub.handler(lambda sid: session_view(runtime, sid)))

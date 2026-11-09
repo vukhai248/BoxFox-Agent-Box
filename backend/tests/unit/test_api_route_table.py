@@ -152,6 +152,15 @@ EXPECTED_ROUTES = [
     ('HEAD', '/api/agent/box'),
     ('GET', '/api/agent/box'),
     ('POST', '/api/agent/box'),
+    # Read-only project workspace (`api/project_workspace.py`).
+    ('HEAD', '/api/agent/machines/projects/{pid}/read'),
+    ('GET', '/api/agent/machines/projects/{pid}/read'),
+    ('HEAD', '/api/agent/machines/projects/{pid}/search'),
+    ('GET', '/api/agent/machines/projects/{pid}/search'),
+    ('HEAD', '/api/agent/machines/projects/{pid}/git/status'),
+    ('GET', '/api/agent/machines/projects/{pid}/git/status'),
+    ('HEAD', '/api/agent/machines/projects/{pid}/git/diff'),
+    ('GET', '/api/agent/machines/projects/{pid}/git/diff'),
 ]
 
 

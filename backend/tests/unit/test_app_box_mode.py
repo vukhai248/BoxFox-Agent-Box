@@ -145,17 +145,21 @@ def test_box_unavailable_for_new_app_create_and_turn(tmp_path, token):
         turn = await client.post(f'/api/agent/sessions/{sid}/turns', json={'prompt': 'hi'}, headers=TOKEN)
         box = await client.get('/api/agent/box', headers=TOKEN)
         start = await client.post('/api/agent/box', json={'action': 'start'}, headers=TOKEN)
+        start_body = await start.json()
+        after = await (await client.get('/api/agent/box', headers=TOKEN)).json()
         return (create.status, await create.json(), old.status, turn.status, await turn.json(),
-                await box.json(), start.status, await start.json())
+                await box.json(), start.status, start_body, after)
 
-    c_status, c_body, old_status, t_status, t_body, box, s_status, s_body = run_fake(
-        tmp_path, scenario, box_up=False)
+    c_status, c_body, old_status, t_status, t_body, box, s_status, s_body, after = run_fake(
+        tmp_path, scenario, box_up=False, box_delay=0.05)
     assert c_status == 503 and c_body['code'] == 'BOX_UNAVAILABLE' and 'docker compose' in c_body['error']
     assert old_status == 201
     assert t_status == 503 and t_body['code'] == 'BOX_UNAVAILABLE'
     assert box['reachable'] is False and box['code'] == 'BOX_UNAVAILABLE' and box['processMode'] == 'host'
-    assert box['canControl'] is False
-    assert s_status == 501 and s_body['code'] == 'BOX_CONTROL_UNIMPLEMENTED'
+    assert box['canControl'] is True and box['transition'] is None
+    assert s_status == 200 and s_body['ok'] is True and s_body['action'] == 'start'
+    assert s_body['box']['reachable'] is True and s_body['box']['transition'] is None
+    assert after['reachable'] is True and after['lastAction']['ok'] is True
 
 
 def test_docker_session_runs_when_box_is_up(tmp_path, token):

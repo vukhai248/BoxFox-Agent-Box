@@ -28,10 +28,11 @@ def load_fake():
 FAKE = load_fake()
 
 
-def run_fake(tmp_path, scenario, box_up=True):
+def run_fake(tmp_path, scenario, box_up=True, box_delay=1.0, docker_running=True):
     """Run `scenario(client, runtime)` against the fake harness; returns its result."""
     async def main():
-        app, runtime = FAKE.build(Path(tmp_path), box_up=box_up, model=FAKE.ScriptedModel(chunk_delay=0))
+        app, runtime = FAKE.build(Path(tmp_path), box_up=box_up, model=FAKE.ScriptedModel(chunk_delay=0),
+                                  box_delay=box_delay, docker_running=docker_running)
         try:
             async with TestServer(app) as server:
                 async with ClientSession(server.make_url('/')) as client:
