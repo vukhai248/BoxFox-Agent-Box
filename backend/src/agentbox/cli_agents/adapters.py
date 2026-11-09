@@ -235,6 +235,8 @@ class OpenCodeAdapter(Adapter):
         # A fresh, unpredictable agent name prevents merging project-defined
         # agent-specific allow rules after our global deny rules.
         self._agent = 'boxfox-' + uuid.uuid4().hex
+        # OpenCode v2 `run --format json` emits no step_finish; see runner.
+        self.completes_on_clean_exit = not self._v1
 
     def env(self, mode: str = 'ask') -> dict[str, str]:
         self._mode(mode)

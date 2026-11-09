@@ -213,9 +213,14 @@ class CliRunner:
         async def execute():
             nonlocal process, readers
             options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
+            # Shells export PWD; Node-based CLIs (OpenCode) trust it over the real cwd, so
+            # an inherited value would run the agent in the harness's folder instead.
+            child_env = {**(os.environ if env is None else env), 'PWD': cwd}
+            child_env.pop('OLDPWD', None)
+            child_env.pop('INIT_CWD', None)
             # Shield spawn so cancellation never loses a process created by the OS.
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *args, cwd=cwd, env=env, stdin=asyncio.subprocess.PIPE,
+                *args, cwd=cwd, env=child_env, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 limit=self.line_limit + 1, **options))
             try:
@@ -238,6 +243,10 @@ class CliRunner:
                 raise CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {process.returncode}.')
             if adapter.failed:
                 raise CliAgentError('CLI_AGENT_FAILED', 'CLI reported that the turn failed.')
+            if not adapter.completed and getattr(adapter, 'completes_on_clean_exit', False):
+                # Some CLIs (OpenCode v2) end the JSON stream without a finish event; a clean
+                # exit with no reported failure is the end of the turn.
+                adapter.completed = True
             if not adapter.completed:
                 raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI stream ended without a completed turn.')
 
