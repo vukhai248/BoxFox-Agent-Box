@@ -28,7 +28,7 @@ def test_real_stack_ports_are_rejected_before_startup(flag, port):
     assert 'refusing to bind a port of the real stack' in result.stderr
 
 
-@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
 @pytest.mark.parametrize('flag', ['--help', '--version'])
 def test_fake_coding_cli_probe_needs_no_prompt(cli, flag):
     script = SCRIPT.with_name('fake-coding-cli.py')
@@ -38,19 +38,32 @@ def test_fake_coding_cli_probe_needs_no_prompt(cli, flag):
     assert cli in result.stdout.lower() and 'fake' in result.stdout.lower()
 
 
-@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
-def test_fake_coding_cli_reads_utf8_and_keeps_resumed_session(cli):
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
+def test_fake_coding_cli_receives_utf8_and_keeps_resumed_session(cli):
     prompt = 'hello สวัสดี café'
     resume = ['resume', 'fake-session', '-'] if cli == 'codex' else [
         '--resume' if cli == 'claude' else '--session', 'fake-session']
+    if cli == 'agy':
+        resume = ['--conversation', 'fake-session', f'-p={prompt}']
     result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')),
-                             cli, *resume], input=prompt.encode('utf-8'), capture_output=True,
+                             cli, *resume], input=b'' if cli == 'agy' else prompt.encode('utf-8'), capture_output=True,
                             timeout=5)
     assert result.returncode == 0, result.stderr
     events = [json.loads(line) for line in result.stdout.splitlines()]
     assert prompt in json.dumps(events, ensure_ascii=False)
-    identity = {'claude': 'session_id', 'codex': 'thread_id', 'opencode': 'sessionID'}[cli]
+    identity = {'claude': 'session_id', 'codex': 'thread_id', 'opencode': 'sessionID', 'agy': 'conversation_id'}[cli]
     assert events[0][identity] == 'fake-session'
+
+
+@pytest.mark.parametrize('prompt', ['--help', '-h', '--version'])
+def test_fake_agy_flag_shaped_prompt_is_data(prompt):
+    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')),
+                             'agy', f'-p={prompt}'], input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    assert events[-1]['event'] == 'result'
+    assert events[-1]['result']['status'] == 'SUCCESS'
+    assert events[-1]['result']['response'].endswith('You said: ' + prompt)
 
 
 def run_cli_harness(tmp_path, scenario, fake_cli=True):
@@ -86,7 +99,7 @@ def test_fake_scan_and_provider_catalog_only_expose_offline_commands(tmp_path):
     async def scenario(client, runtime):
         _, catalog = await api(client, 'POST', '/api/agent/cli-agents/scan')
         supported = {item['id']: item for item in catalog['agents'] if item['supported']}
-        assert set(supported) == {'claude', 'codex', 'opencode'}
+        assert set(supported) == {'claude', 'codex', 'opencode', 'agy'}
         assert all(item['loggedIn'] is None and 'fake' in item['version']
                    for item in supported.values())
         for cli in supported:
@@ -106,7 +119,7 @@ def test_fake_cli_is_opt_in_and_never_discovers_host_commands(tmp_path):
     run_cli_harness(tmp_path, scenario, fake_cli=False)
 
 
-@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
 def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
     from app_api_helpers import wait_idle
 
@@ -121,8 +134,10 @@ def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
         assert await wait_idle(runtime, sid) == 'completed'
         events = runtime.store.events(sid)
         kinds = {event['type'] for event in events}
-        assert {'user', 'thought', 'assistant_delta', 'assistant', 'tool_start', 'tool_end',
+        assert {'user', 'assistant_delta', 'assistant', 'tool_start', 'tool_end',
                 'usage', 'finish'} <= kinds
+        if cli != 'agy':
+            assert 'thought' in kinds
         answer = [event['data']['text'] for event in events if event['type'] == 'assistant'][-1]
         assert answer == f'Hello from fake {cli}. You said: hello offline'
         assert not any(event['type'] == 'error' for event in events)
@@ -142,7 +157,7 @@ def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
     run_cli_harness(tmp_path, scenario)
 
 
-@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode'])
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
 def test_cli_api_failure_and_stop_leave_session_quiescent(tmp_path, cli):
     from app_api_helpers import wait_idle
 
@@ -153,13 +168,14 @@ def test_cli_api_failure_and_stop_leave_session_quiescent(tmp_path, cli):
         await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {'prompt': 'fail please'})
         assert await wait_idle(runtime, sid) == 'error'
         assert any(event['type'] == 'error' for event in runtime.store.events(sid))
-        thought_count = sum(event['type'] == 'thought' for event in runtime.store.events(sid))
+        progress = 'assistant_delta' if cli == 'agy' else 'thought'
+        progress_count = sum(event['type'] == progress for event in runtime.store.events(sid))
         await api(client, 'POST', f'/api/agent/sessions/{sid}/turns', {'prompt': 'slow please'})
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 5
         # Wait for real JSONL, proving the subprocess has started before sending Stop.
         while loop.time() < deadline:
-            if sum(event['type'] == 'thought' for event in runtime.store.events(sid)) > thought_count:
+            if sum(event['type'] == progress for event in runtime.store.events(sid)) > progress_count:
                 break
             await asyncio.sleep(0.02)
         else:

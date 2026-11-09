@@ -38,10 +38,10 @@ def test_scan_probes_version_only_and_does_not_claim_login(tmp_path):
 
 
 @pytest.mark.parametrize("cli", ["claude", "codex", "opencode", "gemini", "copilot", "agy"])
-def test_only_first_three_runnable_agents_have_execution_adapters(tmp_path, cli):
+def test_runnable_agents_with_execution_adapters_are_supported(tmp_path, cli):
     scanner = CliScanner(commands={cli: fake(tmp_path, "print('v7')")})
     row = by_id(asyncio.run(scanner.scan()))[cli]
-    assert row["supported"] is (cli in {"claude", "codex", "opencode"})
+    assert row["supported"] is (cli in {"claude", "codex", "opencode", "agy"})
     if not row["supported"]:
         with pytest.raises(ValueError):
             asyncio.run(scanner.command(cli))

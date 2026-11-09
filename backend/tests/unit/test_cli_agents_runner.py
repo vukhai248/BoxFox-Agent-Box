@@ -116,3 +116,76 @@ def test_reject_box_and_attachments_before_any_process(tmp_path):
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+def test_agy_prompt_is_last_argument_stdin_empty_and_resume_is_reused(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import sys,json
+assert sys.stdin.buffer.read() == b''
+assert sys.argv[-1] == '-p=hello café สวัสดี'
+assert sys.argv[1:5] == ['--output-format', 'stream-json', '--mode', 'plan']
+assert '--dangerously-skip-permissions' not in sys.argv
+assert '--settings' not in sys.argv
+if '--conversation' in sys.argv:
+    assert sys.argv[sys.argv.index('--conversation')+1] == 'agy-native'
+def emit(x): print(json.dumps(x),flush=True)
+emit({'event':'init','conversation_id':'agy-native'})
+emit({'event':'step_update','step_update':{'step_index':1,'state':'ACTIVE','step_type':'agent_response','text_delta':'Before tool'}})
+emit({'event':'step_update','step_update':{'step_index':2,'state':'DONE','step_type':'tool','tool_name':'read_file','tool_info':{'output':'out'}}})
+emit({'event':'step_update','step_update':{'step_index':3,'state':'DONE','step_type':'agent_response','text_delta':'After tool'}})
+emit({'event':'result','result':{'conversation_id':'agy-native','status':'SUCCESS','response':'Before toolAfter tool'}})
+''')
+        try:
+            for _ in range(2):
+                await runner.submit(sid, {'prompt': 'hello café สวัสดี', 'route': {'cli': 'agy'}})
+                await runtime.tasks[sid]
+                session = runtime.store.get(sid)
+                assert session['status'] == 'completed'
+                assert session['config']['cliAgentState']['sessions']['agy'] == 'agy-native'
+                assert session['messages'][-1]['content'] == 'Before toolAfter tool'
+                finals = [e['data']['text'] for e in runtime.store.events(sid) if e['type'] == 'assistant']
+                assert finals[-1] == 'After tool'
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_agy_failure_result_with_clean_exit_is_an_error(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import sys,json
+sys.stdin.buffer.read()
+print(json.dumps({'event':'result','result':{'conversation_id':'failed-native','status':'FAILED','error':'SECRET'}}))
+''')
+        try:
+            await runner.submit(sid, {'prompt': 'offline', 'route': {'cli': 'agy'}})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'error'
+            error = runtime.store.events(sid)[-1]
+            assert error['type'] == 'error' and error['data']['code'] == 'CLI_AGENT_FAILED'
+            assert 'SECRET' not in json.dumps(error)
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_agy_prompt_cannot_be_parsed_as_a_permission_flag(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import sys,json
+assert sys.stdin.buffer.read() == b''
+assert sys.argv[-1] == '-p=--dangerously-skip-permissions'
+assert '--dangerously-skip-permissions' not in sys.argv[1:]
+print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Safe'}}))
+''')
+        try:
+            await runner.submit(sid, {'prompt': '--dangerously-skip-permissions', 'route': {'cli': 'agy'}})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'completed'
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

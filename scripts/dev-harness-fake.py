@@ -578,7 +578,7 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
     # Opting in still runs only this repository's deterministic offline subprocess.
     fake_command = str((ROOT / 'scripts' / 'fake-coding-cli.py').resolve())
     commands = {cli: [sys.executable, fake_command, cli]
-                for cli in ('claude', 'codex', 'opencode')} if fake_cli else {}
+                for cli in ('claude', 'codex', 'opencode', 'agy')} if fake_cli else {}
     runtime.cli_scanner = CliScanner(commands=commands)
     return create_app(runtime), runtime
 
@@ -697,7 +697,7 @@ def main(argv=None):
                         help='also serve a fake OpenAI-compatible upstream on 127.0.0.1:PORT '
                              '(base URL http://127.0.0.1:PORT/v1, any non-empty key)')
     parser.add_argument('--fake-cli', action='store_true',
-                        help='expose offline Claude, Codex and OpenCode subprocess fixtures')
+                        help='expose offline Claude, Codex, OpenCode and Antigravity subprocess fixtures')
     args = parser.parse_args(argv)
     if args.port in (3100, 3101, 3102) or args.fake_upstream in (3100, 3101, 3102):
         parser.error('refusing to bind a port of the real stack; use e.g. 3112')

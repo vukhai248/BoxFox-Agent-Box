@@ -1,8 +1,9 @@
 """CLI command suffixes and JSONL event adapters (one instance per turn).
 
 The runner prepends the executable, uses the project as cwd, merges ``env(mode)``
-into its environment, writes the UTF-8 prompt to stdin and closes stdin. Never
-append the prompt to argv. Session identifiers belong to the CLI, not BoxFox.
+into its environment, writes the UTF-8 prompt to stdin and closes stdin. Adapters
+with ``prompt_in_argv`` instead receive the prompt as the final argv item with
+empty stdin. Session identifiers belong to the CLI, not BoxFox.
 
 Flags were checked against installed Claude/Codex/OpenCode help. OpenCode 2 has
 no verified runtime permission override: CONFIG_CONTENT/PERMISSION are ignored
@@ -31,6 +32,8 @@ def _count(value: Any) -> int:
 
 
 class Adapter:
+    prompt_in_argv = False
+
     def __init__(self) -> None:
         self.session_id: str | None = None
         self.text = ''
@@ -234,6 +237,68 @@ class CodexAdapter(Adapter):
         return []
 
 
+class AgyAdapter(Adapter):
+    # Print mode accepts the prompt as an argument. Stdin stream-json is a
+    # different, multi-turn protocol; do not send a plain prompt through it.
+    prompt_in_argv = True
+
+    def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
+        self._mode(mode)
+        args = ['--output-format', 'stream-json']
+        if mode == 'full-machine':
+            args += ['--dangerously-skip-permissions']
+        else:
+            args += ['--mode', 'accept-edits' if mode == 'auto' else 'plan']
+        if model_id:
+            args += ['--model', model_id]
+        if resume_id:
+            args += ['--conversation', resume_id]
+        # No shell allow rules: print mode may soft-deny commands, even in plan.
+        return args
+
+    def _agy_usage(self, raw: Any) -> list[Event]:
+        if not isinstance(raw, dict) or not raw:
+            return []
+        self._usage({**raw, 'cached_input_tokens': raw.get('cache_read_tokens')})
+        # Agy's output count includes thinking; cache reads are part of input.
+        if _count(raw.get('thinking_tokens')):
+            self.usage['completion_tokens_details'] = {'reasoning_tokens': raw['thinking_tokens']}
+        if isinstance(raw.get('total_tokens'), int) and not isinstance(raw['total_tokens'], bool):
+            self.usage['total_tokens'] = _count(raw['total_tokens'])
+        return [('usage', dict(self.usage))]
+
+    def feed(self, event: dict) -> list[Event]:
+        kind = event.get('event')
+        if kind == 'init':
+            self._session(event.get('conversation_id'))
+        elif kind == 'step_update':
+            step = _obj(event.get('step_update'))
+            self._session(step.get('conversation_id'))
+            events: list[Event] = []
+            index = step.get('step_index')
+            if step.get('step_type') == 'agent_response':
+                events += self._text(str(index), step.get('text_delta'), delta=True)
+            elif step.get('step_type') == 'tool' and index is not None:
+                info = _obj(step.get('tool_info'))
+                events += self._tool(str(index), step.get('tool_name') or info.get('name') or 'tool',
+                                     info.get('parameters', {}), info.get('output'),
+                                     ended=step.get('state') == 'DONE')
+            return events + self._agy_usage(step.get('usage'))
+        elif kind == 'result':
+            result = _obj(event.get('result'))
+            self._session(result.get('conversation_id'))
+            events = self._agy_usage(result.get('usage'))
+            if result.get('status') != 'SUCCESS':
+                return events + self._failure()
+            self.completed = not self.failed
+            if not self.text:
+                events = self._text('result', result.get('response')) + events
+            return events
+        elif kind == 'error':
+            return self._failure()
+        return []
+
+
 class OpenCodeAdapter(Adapter):
     def __init__(self, version: str | None = None) -> None:
         super().__init__()
@@ -300,7 +365,7 @@ class OpenCodeAdapter(Adapter):
 
 
 def get_adapter(cli: str, version: str | None = None) -> Adapter:
-    adapters = {'claude': ClaudeAdapter, 'codex': CodexAdapter, 'opencode': OpenCodeAdapter}
+    adapters = {'claude': ClaudeAdapter, 'codex': CodexAdapter, 'opencode': OpenCodeAdapter, 'agy': AgyAdapter}
     if cli not in adapters:
         raise ValueError('Unsupported CLI agent')
     return OpenCodeAdapter(version) if cli == 'opencode' else adapters[cli]()

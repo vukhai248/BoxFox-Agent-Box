@@ -40,7 +40,7 @@ def validate_route(route):
     if not isinstance(route, dict) or set(route) - {'cli', 'modelId'}:
         raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'CLI routes accept cli and optional modelId only.')
     cli = route.get('cli')
-    if cli not in ('claude', 'codex', 'opencode'):
+    if cli not in ('claude', 'codex', 'opencode', 'agy'):
         raise CliAgentError('CLI_AGENT_UNSUPPORTED', 'This CLI has no execution adapter in this build.')
     model = route.get('modelId')
     if model is not None and (not isinstance(model, str) or not model.strip() or
@@ -132,6 +132,10 @@ class CliRunner:
             resume = (state.get('sessions') or {}).get(route['cli'])
             try:
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode)
+                if adapter.prompt_in_argv:
+                    # agy's -p takes the next argv item as its value, so attach the prompt to the
+                    # flag; this also keeps flag-shaped prompt text out of the option parser.
+                    args += [f'-p={prompt}']
                 env = dict(os.environ)
                 env.update(adapter.env(mode))
             except ValueError:
@@ -232,7 +236,8 @@ class CliRunner:
             self.processes[sid] = process
             readers = [asyncio.create_task(read_pipe(process.stdout, True)),
                        asyncio.create_task(read_pipe(process.stderr, False))]
-            process.stdin.write(prompt.encode('utf-8'))
+            if not adapter.prompt_in_argv:
+                process.stdin.write(prompt.encode('utf-8'))
             try:
                 await process.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):

@@ -133,3 +133,82 @@ def test_new_turn_has_clean_state_and_unknown_events_ignored(cli):
     assert a is not b
     assert a.feed({'type': 'future.event', 'session_id': 'ignored'}) == []
     assert not a.completed and not a.failed and a.text == '' and a.usage is None
+
+
+@pytest.mark.parametrize('mode, permission', [
+    ('ask', 'plan'), ('advance', 'plan'), ('auto', 'accept-edits'),
+    ('full-machine', None),
+])
+def test_agy_argv_permission_model_and_resume(mode, permission):
+    a = get_adapter('agy')
+    args = a.argv(model_id='gemini-3.8-flash-high', resume_id='native', mode=mode)
+    assert args[:2] == ['--output-format', 'stream-json']
+    assert '-p' not in args  # the runner attaches the prompt as -p=<prompt>
+    assert args[args.index('--model') + 1] == 'gemini-3.8-flash-high'
+    assert args[args.index('--conversation') + 1] == 'native'
+    assert ('--dangerously-skip-permissions' in args) == (mode == 'full-machine')
+    assert '--settings' not in args and 'auto' not in args
+    if permission:
+        assert args[args.index('--mode') + 1] == permission
+    else:
+        assert '--mode' not in args
+    assert a.env(mode) == {}
+    with pytest.raises(ValueError):
+        a.argv(mode='typo')
+
+
+def test_agy_stream_tools_last_step_usage_and_conversation():
+    a = get_adapter('agy')
+    assert a.feed({'event': 'init', 'conversation_id': 'native',
+                   'init': {'model': 'gemini-3.8-flash-high', 'cwd': 'D:\\x', 'tools': ['read_file']}}) == []
+
+    def step(index, kind, state='ACTIVE', **fields):
+        return a.feed({'event': 'step_update', 'step_update': {
+            'conversation_id': 'native', 'step_index': index,
+            'state': state, 'step_type': kind, **fields}})
+
+    assert step(1, 'agent_response', text_delta='hello from') == [('assistant_delta', {'text': 'hello from'})]
+    usage = {'input_tokens': 14292, 'output_tokens': 2005, 'thinking_tokens': 2001,
+             'cache_read_tokens': 100, 'total_tokens': 16297}
+    events = step(1, 'agent_response', 'DONE', text_delta='\n', usage=usage)
+    assert events[0] == ('assistant_delta', {'text': '\n'})
+    assert a.usage['total_tokens'] == 16297
+    assert not a.completed
+    info = {'name': 'read_file', 'parameters': {'Path': 'D:\\x\\note.txt'}}
+    assert step(2, 'tool', tool_name='read_file', tool_info=info) == [
+        ('tool_start', {'id': '2', 'name': 'read_file', 'args': {'Path': 'D:\\x\\note.txt'}})]
+    assert a.step_text == ''
+    assert step(2, 'tool', tool_name='read_file', tool_info=info) == []
+    assert step(2, 'tool', 'DONE', tool_info={**info, 'output': '1 lines, 20 bytes'}) == [
+        ('tool_end', {'id': '2', 'name': 'read_file', 'result': '1 lines, 20 bytes'})]
+    assert step(2, 'tool', 'DONE', tool_info=info) == []
+    assert step(3, 'agent_response', text_delta='Done café') == [('assistant_delta', {'text': 'Done café'})]
+    result = {'event': 'result', 'result': {'conversation_id': 'native', 'status': 'SUCCESS',
+              'response': 'hello from\nDone café', 'duration_seconds': 29.2, 'num_turns': 1, 'usage': usage}}
+    a.feed(result)
+    assert a.completed and not a.failed and a.session_id == 'native'
+    assert a.text == 'hello from\nDone café' and a.step_text == 'Done café'
+    assert a.usage == {'prompt_tokens': 14292, 'completion_tokens': 2005, 'total_tokens': 16297,
+                       'prompt_tokens_details': {'cached_tokens': 100},
+                       'completion_tokens_details': {'reasoning_tokens': 2001}}
+    assert a.feed({'event': 'future.event'}) == []
+
+
+@pytest.mark.parametrize('status', ['FAILED', 'CANCELLED', 'UNKNOWN', None])
+def test_agy_result_failure_is_redacted_and_remembers_conversation(status):
+    a = get_adapter('agy')
+    a.feed({'event': 'result', 'result': {'conversation_id': 'failed-native',
+            'status': status, 'response': 'secret-api-key', 'error': 'secret-api-key'}})
+    assert a.failed and not a.completed and a.session_id == 'failed-native'
+    assert 'secret-api-key' not in a.error and a.text == ''
+
+
+def test_agy_result_only_reply_and_done_only_tool():
+    a = get_adapter('agy')
+    assert a.feed({'event': 'step_update', 'step_update': {'step_index': 4, 'step_type': 'tool',
+                   'state': 'DONE', 'tool_name': 'read_file', 'tool_info': {'output': 'out'}}}) == [
+        ('tool_start', {'id': '4', 'name': 'read_file', 'args': {}}),
+        ('tool_end', {'id': '4', 'name': 'read_file', 'result': 'out'})]
+    assert a.feed({'event': 'result', 'result': {'conversation_id': 'result-native',
+                   'status': 'SUCCESS', 'response': 'Hello'}}) == [('assistant_delta', {'text': 'Hello'})]
+    assert a.completed and a.session_id == 'result-native' and a.step_text == 'Hello'

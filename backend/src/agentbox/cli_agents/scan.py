@@ -29,7 +29,7 @@ _AGENTS = (
     ("copilot", "GitHub Copilot"),
     ("agy", "Antigravity"),
 )
-_SUPPORTED = frozenset({"claude", "codex", "opencode"})
+_SUPPORTED = frozenset({"claude", "codex", "opencode", "agy"})
 # Resolve these known npm installations directly. Never interpret batch text,
 # expand batch variables, or delegate a .cmd/.bat file to cmd.exe.
 _NPM_ENTRIES = {

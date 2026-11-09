@@ -1,7 +1,7 @@
 """Offline JSONL fixtures for the coding CLIs; never executes tools or contacts a model.
 
-Use as ``python fake-coding-cli.py claude|codex|opencode <CLI arguments>``.
-Prompts arrive on stdin as they do through the real subprocess runner. ``slow`` leaves
+Use as ``python fake-coding-cli.py claude|codex|opencode|agy <CLI arguments>``.
+Prompts arrive on stdin (agy: final argv item), as in the real runner. ``slow`` leaves
 the process alive for Stop tests; ``fail`` returns a deterministic nonzero exit.
 """
 from __future__ import annotations
@@ -72,21 +72,61 @@ def opencode(session, thought, answer, fail):
     part('text', {'id': 'fake-answer', 'type': 'text', 'text': answer})
 
 
+def agy(session, thought, answer, fail):
+    emit({'event': 'init', 'conversation_id': session,
+          'init': {'model': 'fake-agy', 'cwd': '.', 'tools': ['read_file']}})
+
+    def step(index, kind, state='ACTIVE', **fields):
+        emit({'event': 'step_update', 'step_update': {'conversation_id': session,
+              'step_index': index, 'state': state, 'step_type': kind, **fields}})
+
+    step(1, 'agent_response', text_delta='Reading the offline request.')
+    if fail:
+        return
+    step(1, 'agent_response', 'DONE', text_delta='\n', duration_seconds=0.01)
+    info = {'name': 'read_file', 'parameters': {'Path': 'README.md'}}
+    step(2, 'tool', tool_name='read_file', tool_info=info)
+    step(2, 'tool', 'DONE', tool_name='read_file',
+         tool_info={**info, 'output': '# Fake workspace'})
+    step(3, 'agent_response', text_delta=answer)
+    step(3, 'agent_response', 'DONE', text_delta='', duration_seconds=0.01,
+         usage={'input_tokens': 21, 'output_tokens': 13, 'thinking_tokens': 2,
+                'cache_read_tokens': 0, 'total_tokens': 34})
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
-    if not args or args[0] not in ('claude', 'codex', 'opencode'):
-        print('Expected fake CLI identity: claude, codex or opencode', file=sys.stderr)
+    if not args or args[0] not in ('claude', 'codex', 'opencode', 'agy'):
+        print('Expected fake CLI identity: claude, codex, opencode or agy', file=sys.stderr)
         return 2
     cli = args.pop(0)
+    prompt_arg = None
+    if cli == 'agy':
+        # Like the real agy, the prompt is the value attached to -p (`-p=<prompt>`).
+        attached = [a for a in args if a.startswith('-p=')]
+        if len(attached) > 1:
+            print('Fake agy accepts one -p=<prompt>', file=sys.stderr)
+            return 2
+        if attached:
+            prompt_arg = attached[0][3:]
+            args = [a for a in args if a is not attached[0]]
     if '--version' in args:
         print(f'{cli} ' + ('1.2.0-fake' if cli == 'opencode' else '0.0.0-fake'))
         return 0
     if '--help' in args or '-h' in args:
-        print(f'{cli} fake offline coding CLI: JSONL output; stdin prompt; --version; --help')
+        transport = 'final argv prompt' if cli == 'agy' else 'stdin prompt'
+        print(f'{cli} fake offline coding CLI: JSONL output; {transport}; --version; --help')
         return 0
     # Real runners send UTF-8 bytes; don't let the console code page decode them.
-    prompt = sys.stdin.buffer.read().decode('utf-8', errors='replace').strip()
-    session = option(args, '--resume') or option(args, '--session')
+    stdin = sys.stdin.buffer.read()
+    if cli == 'agy':
+        if stdin or prompt_arg is None:
+            print('Fake agy requires -p=<prompt> and empty stdin', file=sys.stderr)
+            return 2
+        prompt = prompt_arg.strip()
+    else:
+        prompt = stdin.decode('utf-8', errors='replace').strip()
+    session = option(args, '--resume') or option(args, '--session') or option(args, '--conversation')
     if cli == 'codex' and 'resume' in args:
         session = option(args, 'resume')
     session = session or str(uuid.uuid4())
@@ -95,11 +135,11 @@ def main(argv=None):
     thought = 'Thinking about the offline request.'
     answer = f'Hello from fake {cli}. You said: {prompt}'
     # Emit early reasoning before waiting so integration tests can stop a live process.
-    {'claude': claude, 'codex': codex, 'opencode': opencode}[cli](
+    {'claude': claude, 'codex': codex, 'opencode': opencode, 'agy': agy}[cli](
         session, thought, answer, fail or slow)
     if slow and not fail:
         time.sleep(60)
-        {'claude': claude, 'codex': codex, 'opencode': opencode}[cli](
+        {'claude': claude, 'codex': codex, 'opencode': opencode, 'agy': agy}[cli](
             session, thought, answer, False)
     if fail:
         message = f'FAKE_CLI_FAILURE: {cli} was asked to fail'
@@ -108,6 +148,9 @@ def main(argv=None):
                   'is_error': True, 'errors': [message]})
         elif cli == 'codex':
             emit({'type': 'turn.failed', 'error': {'message': message}})
+        elif cli == 'agy':
+            emit({'event': 'result', 'result': {'conversation_id': session, 'status': 'FAILED',
+                  'response': '', 'error': message}})
         else:
             emit({'type': 'error', 'sessionID': session, 'error': {'message': message}})
         print(message, file=sys.stderr, flush=True)
@@ -118,6 +161,11 @@ def main(argv=None):
               'result': answer, 'usage': usage, 'total_cost_usd': 0})
     elif cli == 'codex':
         emit({'type': 'turn.completed', 'usage': {**usage, 'cached_input_tokens': 0}})
+    elif cli == 'agy':
+        emit({'event': 'result', 'result': {'conversation_id': session, 'status': 'SUCCESS',
+              'response': 'Reading the offline request.\n' + answer, 'duration_seconds': 0.02,
+              'num_turns': 1, 'usage': {**usage, 'thinking_tokens': 2,
+                                     'cache_read_tokens': 0, 'total_tokens': 34}}})
     else:
         emit({'type': 'step_finish', 'sessionID': session,
               'part': {'type': 'step-finish', 'reason': 'stop', 'cost': 0,

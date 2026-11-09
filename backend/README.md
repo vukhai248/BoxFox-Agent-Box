@@ -143,3 +143,40 @@ runs turns through `ProviderClient`; add `{"typeId":"custom","baseUrl":"http://1
 "apiKey":"any-key"}`, test, refresh (`fake-chat`, `fake-reasoner`), set the default. Upstream
 keywords: `tool` (a `file_read` call), `fail429` (429 + `Retry-After: 1`).
 Tests: `PYTHONPATH=src python -m pytest tests/unit/test_providers_*.py -q`.
+
+## CLI agents — `cli_agents/`
+
+`GET /api/agent/cli-agents` and `POST /api/agent/cli-agents/scan` discover installed
+CLIs using only `--version`; login remains unknown. Claude, Codex, OpenCode and
+Antigravity (`agy`, format checked against 1.5.3) have execution adapters.
+Create a Local session with `agent: {kind: "cli", cli: "agy"}` and submit turns
+with `route: {cli: "agy", modelId?: "gemini-3.8-flash-high"}`. Use model IDs from
+`agy models`, such as `gemini-4-argon-high`; omit modelId to use the CLI default.
+CLI turns currently accept text only and require a host project folder; Box is
+rejected. Stop terminates the process tree. Authentication stays with each CLI.
+
+Agy runs `-p --output-format stream-json`, with `--` followed by the prompt as the
+final argument and empty stdin. Other adapters receive prompts on stdin. Prompts in agy's argv
+are visible to local process inspection and subject to OS command-line length
+limits. The runner does not log argv or raw diagnostics. Agy's native conversation
+ID is saved and reused with `--conversation`; text, tools, usage and result status
+become normal session events. Only a `result` with `status: SUCCESS` completes
+the turn; a missing result or failure status produces an error.
+
+| BoxFox permission mode | Agy flags |
+|---|---|
+| ask / advance | `--mode plan` |
+| auto | `--mode accept-edits` |
+| full-machine | `--dangerously-skip-permissions` |
+
+The bypass flag is exclusive to full-machine. Agy's `--mode auto` is unavailable
+on the owner's account and is never used. No session shell allow rules are added:
+in print mode, agy may soft-deny commands without an existing allow rule and may
+finish with no response. Plan mode does not provide an interactive BoxFox approval
+flow, and CLI permissions are not an OS filesystem sandbox. Agy may write plans
+under `~/.gemini/antigravity-cli/brain/<conversation>/`, outside the project.
+OpenCode v2 currently supports only full-machine; restrictive modes fail closed.
+
+Offline: `python scripts/dev-harness-fake.py --port 3112 --data <temporary-folder> --fake-cli`
+exposes fake Claude/Codex/OpenCode/agy subprocesses, with no model calls or host CLI
+discovery. `hello`, `fail`, and `slow` exercise success, failure, and Stop.
