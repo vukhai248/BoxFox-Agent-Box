@@ -175,10 +175,7 @@ def build(ctx):
             # nên nó làm bản ghim lệch ngay trước bước kiểm. Lượt chạy còn sống đã có cổng yên tĩnh
             # trả `DELETE_NOT_QUIESCENT` (trung thực, chủ dừng tay rồi xoá), và run chưa kết thúc thì
             # `run_closer` đóng trong chính giao dịch xoá.
-            delegation = delegation_for(runtime)
-            children_history = delegation.history_snapshot(sid)
             result = surface().deletion_confirm(runtime, sid, body)
-            delegation.restore_history(children_history)
         except Exception as exc:
             return surface_error(exc)
         hub.session_changed(sid)

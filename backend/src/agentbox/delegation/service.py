@@ -496,22 +496,6 @@ class DelegationService:
                 session = self._get(child['id'])
                 self.store.update_config(child['id'], {**session['config'], 'readOnly': True})
 
-    def history_snapshot(self, parent_sid):
-        return [(self._get(c['id']), self.store.events(c['id'], limit=1000000))
-                for c in self.children(parent_sid)['children'] if c.get('source') != 'cli-internal']
-
-    def restore_history(self, snapshot):
-        for session, events in snapshot:
-            config = {**session['config'], 'readOnly': True}
-            with self.store.db:
-                self.store.db.execute('INSERT INTO sessions(id,parent_id,role,config,messages,status,updated) '
-                    'VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET config=excluded.config',
-                    (session['id'], session['parent_id'], session['role'], json.dumps(config),
-                     json.dumps(session['messages']), session['status'], session['updated']))
-            if not self.store.events(session['id'], limit=1):
-                for event in events:
-                    self.store.emit(session['id'], event['type'], event['data'])
-
     async def close(self):
         for sid in list(self.monitors):
             if sid in self.monitors:

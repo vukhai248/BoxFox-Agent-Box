@@ -258,12 +258,13 @@ def test_catalog_discovery_cannot_spawn_after_parent_stops(tmp_path):
     asyncio.run(scenario())
 
 
-def test_api_deletion_preserves_child_transcripts_readonly(tmp_path):
+def test_api_deletion_removes_child_sessions_with_the_parent(tmp_path):
+    """Deleting a task deletes its children; nothing is copied back as orphan rows (bug 2026-11-10)."""
     from app_api_helpers import ADMIN, run_fake
     async def scenario(client, rt):
         parent = rt.create({'skills': []})
         child = rt.create({'skills': []}, parent_id=parent['id'])
-        rt.store.emit(child['id'], 'assistant', {'text': 'Kept in child history'})
+        rt.store.emit(child['id'], 'assistant', {'text': 'child output'})
         base = '/api/agent/sessions/' + parent['id']
         response = await client.post(base + '/deletion-preview', headers=ADMIN, json={'mode': 'history_only'})
         preview = await response.json()
@@ -271,15 +272,8 @@ def test_api_deletion_preserves_child_transcripts_readonly(tmp_path):
         response = await client.post(base + '/deletion-confirm', headers=ADMIN, json={
             'operationId': preview['operationId'], 'expectedRevision': preview['expectedRevision'], 'confirm': True})
         assert response.status == 200, await response.text()
-        response = await client.get(base + '/children', headers=ADMIN)
-        assert response.status == 200
-        assert (await response.json())['children'][0]['id'] == child['id']
-        response = await client.get(base + '/children/' + child['id'] + '/events', headers=ADMIN)
-        assert response.status == 200
-        assert (await response.json())['events'][-1]['data']['text'] == 'Kept in child history'
-        response = await client.post('/api/agent/sessions/' + child['id'] + '/turns',
-                                     headers=ADMIN, json={'prompt': 'Do not resume'})
-        assert response.status == 409 and (await response.json())['code'] == 'SESSION_READ_ONLY'
+        rows = rt.store.db.execute('SELECT id FROM sessions WHERE id IN (?, ?)', (parent['id'], child['id'])).fetchall()
+        assert rows == []
     run_fake(tmp_path, scenario)
 
 
