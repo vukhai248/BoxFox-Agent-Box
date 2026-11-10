@@ -54,6 +54,23 @@ def register(app, runtime):
     app.router.add_post('/api/agent/sessions/{sid}/pr/review', handle)
     app.router.add_post('/api/agent/sessions/{sid}/pr/review/{review_id}/publish', handle)
 
+    async def review_defaults(request):
+        try:
+            service = service_for(runtime)
+            if request.method == 'GET':
+                return web.json_response(service.review_defaults())
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeError):
+                raise PrError('REQUEST_INVALID', 'Body must be valid JSON.') from None
+            return web.json_response(service.set_review_defaults(body))
+        except PrError as exc:
+            return error(exc.code, exc.message, exc.status)
+
+    # Settings > Harness > Review role: the reviewer used when a task has not picked one.
+    app.router.add_get('/api/agent/pr/review-defaults', review_defaults)
+    app.router.add_put('/api/agent/pr/review-defaults', review_defaults)
+
     async def close_reviews(app):
         service = getattr(runtime, 'pr_service', None)
         if service is not None:

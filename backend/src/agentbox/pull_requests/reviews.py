@@ -91,8 +91,42 @@ class ReviewMixin:
         self.runtime.store.update_config(sid, {**session['config'], 'prReviewSettings': settings})
         return settings
 
+    # ---- global default reviewer (Settings > Harness > Review role) ----
+
+    def _review_defaults_path(self):
+        return Path(self.profile) / 'pr-review-defaults.json'
+
+    def review_defaults(self):
+        try:
+            value = json.loads(self._review_defaults_path().read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return {'reviewer': None}
+        reviewer = value.get('reviewer') if isinstance(value, dict) else None
+        return {'reviewer': reviewer if isinstance(reviewer, dict) else None}
+
+    def set_review_defaults(self, body):
+        from ..cli_agents.runner import validate_route, CliAgentError
+        if not isinstance(body, dict) or set(body) != {'reviewer'}:
+            raise PrError('REQUEST_INVALID', 'Review defaults accept reviewer only.')
+        reviewer = body['reviewer']
+        if reviewer is not None:
+            try:
+                reviewer = validate_route(reviewer)
+            except CliAgentError:
+                raise PrError('REQUEST_INVALID', 'reviewer must be a supported CLI route.', 400) from None
+        path = self._review_defaults_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_name(path.name + '.' + uuid.uuid4().hex + '.tmp')
+        try:
+            temp.write_text(json.dumps({'reviewer': reviewer}), encoding='utf-8')
+            os.replace(temp, path)
+        finally:
+            temp.unlink(missing_ok=True)
+        return {'reviewer': reviewer}
+
     def review_status(self, sid):
         return {'reviews': self.reviews.latest(sid), 'reviewSettings': self.review_settings(sid),
+                'reviewDefaults': self.review_defaults(),
                 'lastReviewedSha': (self._review_pr(sid) or {}).get('lastReviewedSha')}
 
     def _review_scanner(self):
@@ -105,7 +139,8 @@ class ReviewMixin:
     async def _reviewer(self, sid):
         from ..cli_agents.adapters import get_adapter
         scanner = self._review_scanner()
-        selected = self.review_settings(sid)['reviewer']
+        # Task choice wins; else the Harness default; else any connected CLI other than the author.
+        selected = self.review_settings(sid)['reviewer'] or self.review_defaults()['reviewer']
         author = author_route(self._session(sid), self.runtime.store) or {}
         candidates = [selected] if selected else [{'cli': cli} for cli in
                     ('claude', 'codex', 'opencode', 'agy') if cli != author.get('cli')]

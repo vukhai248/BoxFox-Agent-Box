@@ -264,6 +264,7 @@ All PR routes use the normal harness authentication boundary:
 | POST | `/api/agent/sessions/{sid}/pr/refresh` | Record with current GitHub state/checks; no request body needed |
 | PUT | `/api/agent/sessions/{sid}/pr/mode` | `{ "mode": true }` (or false) |
 | PUT | `/api/agent/sessions/{sid}/pr/review-settings` | `{ "reviewer": {"cli":"claude","modelId":"sonnet","effort":"high"}, "autoReview":true, "autoFix":false }` |
+- `GET/PUT /api/agent/pr/review-defaults` `{reviewer: {cli, modelId?, effort?} | null}` — Settings › Harness › Review: the reviewer used when a task has not picked one (task choice > this default > a connected CLI other than the author).
 | POST | `/api/agent/sessions/{sid}/pr/review` | A new review with `status:"running"`; no body needed |
 | POST | `/api/agent/sessions/{sid}/pr/review/{id}/publish` | Review with `published:true`; no body needed |
 

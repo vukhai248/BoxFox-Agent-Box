@@ -446,3 +446,31 @@ def test_publication_flag_survives_pending_auto_fix(review_setup):
         comments = [c for c in json.loads(s.gh_state.read_text())['calls'] if c[:2] == ['pr', 'comment']]
         assert len(comments) == 1
     asyncio.run(scenario())
+
+
+def test_harness_default_reviewer_used_when_task_has_none(review_setup):
+    s = review_setup
+    async def scenario():
+        await shipped(s)
+        config = s.runtime.store.get(s.sid)['config']
+        config['route'] = {'cli': 'codex'}
+        s.runtime.store.update_config(s.sid, config)
+        for cli in ('claude', 'codex', 'opencode', 'agy'):
+            s.runner.scanner.settings.set_enabled(cli, True)
+        assert s.service.set_review_defaults({'reviewer': {'cli': 'agy', 'modelId': 'gemini-4-argon', 'effort': 'high'}}) \
+            == {'reviewer': {'cli': 'agy', 'modelId': 'gemini-4-argon', 'effort': 'high'}}
+        assert s.service.review_status(s.sid)['reviewDefaults']['reviewer']['cli'] == 'agy'
+        assert (await review(s))['reviewer']['cli'] == 'agy'
+        # A task choice still wins over the Harness default.
+        s.service.set_review_settings(s.sid, {'reviewer': {'cli': 'claude'}})
+        await s.service.ensure(s.sid)
+        assert (await review(s))['reviewer']['cli'] in ('claude',)
+        assert s.service.set_review_defaults({'reviewer': None}) == {'reviewer': None}
+    asyncio.run(scenario())
+
+
+def test_review_defaults_reject_bad_input(review_setup):
+    s = review_setup
+    for body in ({}, {'reviewer': {'cli': 'gemini'}}, {'reviewer': None, 'x': 1}, []):
+        with pytest.raises(PrError):
+            s.service.set_review_defaults(body)
