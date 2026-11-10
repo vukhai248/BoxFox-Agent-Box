@@ -14,6 +14,9 @@ def service_for(runtime):
 
 
 def register(app, runtime):
+    from .routes_task_changes import register as register_changes
+    register_changes(app, runtime)
+
     async def handle(request):
         try:
             service = service_for(runtime)

@@ -27,7 +27,8 @@ def test_fake_pr_routes_and_closed_choices(tmp_path):
         response = await client.get(path, headers=ADMIN)
         assert await response.json() == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False,
                                         'reviews': [], 'lastReviewedSha': None,
-                                        'reviewSettings': {'reviewer': None, 'autoReview': False, 'autoFix': False}}
+                                        'reviewSettings': {'reviewer': None, 'autoReview': False, 'autoFix': False},
+                                        'reviewDefaults': {'reviewer': None}}
         response = await client.post(path + '/ship', json={'title': 'Demo', 'draft': False}, headers=ADMIN)
         assert response.status == 200, await response.text()
         first = await response.json()

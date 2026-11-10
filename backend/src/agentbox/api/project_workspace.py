@@ -34,6 +34,7 @@ import codecs
 import mimetypes
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -211,10 +212,12 @@ def filter_overrides(root, timeout=GIT_TIMEOUT_SEC):
     return overrides
 
 
-def run_git(root, *args, timeout=GIT_TIMEOUT_SEC):
+def run_git(root, *args, timeout=GIT_TIMEOUT_SEC, max_bytes=None):
     """`(returncode, stdout bytes, stderr text)`; `WorkspaceError` when git is missing or hangs."""
     try:
         command = ['git', *GIT_SAFE_CONFIG, *filter_overrides(root, timeout), *args]
+        if max_bytes is not None:
+            return bounded_git(command, root, timeout, max_bytes)
         completed = subprocess.run(command, cwd=str(root), env=git_env(),
                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout,
                                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -223,6 +226,37 @@ def run_git(root, *args, timeout=GIT_TIMEOUT_SEC):
     except subprocess.TimeoutExpired:
         raise WorkspaceError('GIT_TIMEOUT', f'git {args[0]} took longer than {timeout} s', 504) from None
     return completed.returncode, completed.stdout, completed.stderr.decode('utf-8', 'replace').strip()
+
+
+def bounded_git(command, root, timeout, max_bytes):
+    """Read at most cap+1 bytes, then stop Git. Reuses run_git's complete hardened command."""
+    expired = threading.Event()
+    with subprocess.Popen(command, cwd=str(root), env=git_env(), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)) as process:
+        def stop():
+            expired.set()
+            try:
+                process.kill()
+            except OSError:
+                pass
+        timer = threading.Timer(timeout, stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            raw = process.stdout.read(max_bytes + 1)
+            capped = len(raw) > max_bytes
+            if capped:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            _, err = process.communicate()
+            if expired.is_set():
+                raise WorkspaceError('GIT_TIMEOUT', f'git diff took longer than {timeout} s', 504)
+            return (0 if capped else process.returncode), raw, err.decode('utf-8', 'replace').strip()
+        finally:
+            timer.cancel()
 
 
 def repo_prefix(root):

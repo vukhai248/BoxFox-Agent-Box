@@ -212,7 +212,8 @@ def test_capabilities_cached_and_auth_errors(setup, monkeypatch):
     s = setup
     assert run(s.service.status(s.sid)) == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False,
                                           'reviews': [], 'lastReviewedSha': None,
-                                          'reviewSettings': {'reviewer': None, 'autoReview': False, 'autoFix': False}}
+                                          'reviewSettings': {'reviewer': None, 'autoReview': False, 'autoFix': False},
+                                          'reviewDefaults': {'reviewer': None}}
     gh_state(s, unauthenticated=True)
     assert run(s.service.status(s.sid))['authenticated'] is True
     service = PullRequestService(s.runtime)
