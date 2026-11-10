@@ -170,3 +170,113 @@ def test_models_http_failures_and_timeout_are_coded_and_redacted(tmp_path, monke
         body = await response.json()
         assert response.status == 504 and body['code'] == 'CLI_AGENT_MODELS_TIMEOUT'
     run_fake(tmp_path, scenario)
+
+
+def test_cli_agent_probe_ok_exit_timeout_busy_and_read_only_isolation(tmp_path):
+    from agentbox.cli_agents.scan import CliScanner
+    from agentbox.cli_agents.probe import probe
+    import sys
+
+    script = tmp_path / 'probe_fake.py'
+    script.write_text('''import json, os, sys, time
+args = sys.argv[1:]
+if args == ['--version']:
+    print('2.1.0')
+    sys.exit(0)
+if args == ['--help']:
+    print('--effort <level> (low, medium, high)')
+    sys.exit(0)
+prompt = sys.argv[-1][3:] if sys.argv[-1].startswith('-p=') else sys.stdin.read()
+assert prompt == 'Reply with exactly: OK'
+assert os.listdir('.') == []
+assert '--resume' not in args and '--conversation' not in args and 'resume' not in args
+if '--permission-mode' in args:
+    assert args[args.index('--permission-mode') + 1] == 'plan'
+elif '--sandbox' in args:
+    assert args[args.index('--sandbox') + 1] == 'read-only'
+elif '--mode' in args:
+    assert args[args.index('--mode') + 1] == 'plan'
+
+model = args[args.index('--model') + 1] if '--model' in args else 'default'
+if model == 'fail-auth':
+    sys.stderr.write('Error: Not signed in. Bearer sk-secret1234567890abcdef\\n')
+    sys.exit(1)
+if model == 'fail-model':
+    sys.stderr.write('Error: model unavailable for sk-secret1234567890abcdef\\n')
+    sys.exit(2)
+if model == 'fail-limit':
+    sys.stderr.write('Error: 429 usage limit exceeded\\n')
+    sys.exit(3)
+if model == 'fail-secret':
+    sys.stderr.write('PRIVATE_ENV_SECRET sk-secret1234567890abcdef\\n')
+    sys.exit(4)
+if model == 'slow':
+    time.sleep(5)
+    sys.exit(0)
+reply = 'OK ' + ('x' * 250) + ' sk-secret1234567890abcdef' if model == 'long' else 'OK'
+if any(a.startswith('-p=') for a in args):
+    print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': reply}}), flush=True)
+elif 'exec' in args:
+    print(json.dumps({'type': 'item.completed', 'item': {'id': 'm', 'type': 'agent_message', 'text': reply}}), flush=True)
+    print(json.dumps({'type': 'turn.completed'}), flush=True)
+else:
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'result': reply}), flush=True)
+''', encoding='utf-8')
+
+    opencode_v2 = tmp_path / 'opencode_v2.py'
+    opencode_v2.write_text('import sys\nif sys.argv[1:] == ["--version"]: print("2.0.0")\nelse: raise AssertionError("must not spawn")\n', encoding='utf-8')
+
+    async def scenario(client, runtime):
+        runtime.cli_scanner = CliScanner(commands={
+            'claude': [sys.executable, str(script)],
+            'codex': [sys.executable, str(script)],
+            'agy': [sys.executable, str(script)],
+            'opencode': [sys.executable, str(opencode_v2)],
+        })
+        for cli in ('claude', 'codex', 'agy'):
+            res = await client.post(f'/api/agent/cli-agents/{cli}/test',
+                                    json={'modelId': 'sonnet', 'effort': 'high'}, headers=ADMIN)
+            body = await res.json()
+            assert res.status == 200 and body['ok'] is True
+            assert body['reply'] == 'OK' and isinstance(body['latencyMs'], int) and body['latencyMs'] >= 1
+
+        res = await client.post('/api/agent/cli-agents/claude/test', json={'modelId': 'long'}, headers=ADMIN)
+        body = await res.json()
+        assert body['ok'] is True and len(body['reply']) == 200 and 'sk-secret' not in body['reply']
+
+        for model_id, expected_substr in [
+            ('fail-auth', 'not signed in'),
+            ('fail-model', 'model unavailable'),
+            ('fail-limit', 'usage limit'),
+            ('fail-secret', 'exited'),
+        ]:
+            res = await client.post('/api/agent/cli-agents/claude/test', json={'modelId': model_id}, headers=ADMIN)
+            body = await res.json()
+            assert res.status == 200 and body['ok'] is False
+            assert expected_substr in body['message'].lower()
+            assert 'sk-secret' not in json.dumps(body) and 'PRIVATE_ENV_SECRET' not in json.dumps(body)
+            assert str(script) not in json.dumps(body)
+
+        res = await client.post('/api/agent/cli-agents/opencode/test', json={'modelId': 'openai/gpt-6.1'}, headers=ADMIN)
+        body = await res.json()
+        assert res.status == 200 and body['ok'] is False and body['code'] == 'CLI_AGENT_PERMISSION_UNSUPPORTED'
+
+        res = await client.post('/api/agent/cli-agents/claude/test', json={'kind': 'cli'}, headers=ADMIN)
+        assert res.status == 400 and (await res.json())['code'] == 'CLI_AGENT_ROUTE_INVALID'
+
+        res = await client.post('/api/agent/cli-agents/unknown/test', json={}, headers=ADMIN)
+        assert res.status == 404 and (await res.json())['code'] == 'CLI_AGENT_NOT_FOUND'
+
+        timed_out = await probe(runtime, 'claude', {'modelId': 'slow'}, scanner=runtime.cli_scanner, timeout=0.2)
+        assert timed_out['ok'] is False and timed_out['code'] == 'CLI_AGENT_TIMEOUT'
+        assert 'timeout' in timed_out['message'].lower()
+
+        first = asyncio.create_task(client.post('/api/agent/cli-agents/claude/test', json={'modelId': 'slow'}, headers=ADMIN))
+        await asyncio.sleep(0.1)
+        second = await client.post('/api/agent/cli-agents/claude/test', json={'modelId': 'sonnet'}, headers=ADMIN)
+        busy_body = await second.json()
+        assert second.status == 409 and busy_body['code'] == 'CLI_AGENT_BUSY'
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+
+    run_fake(tmp_path, scenario)

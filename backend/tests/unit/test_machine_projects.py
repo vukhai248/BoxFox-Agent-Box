@@ -49,7 +49,8 @@ def test_rebind_rewrites_every_host_binding_and_keeps_history(tmp_path):
         assert response.status == 200
         expected_path = os.path.normcase(str(moved.resolve()))
         assert await response.json() == {
-            'id': project['id'], 'path': expected_path, 'name': 'Moved project', 'exists': True}
+            'id': project['id'], 'path': expected_path, 'name': 'Moved project',
+            'folders': [{'path': expected_path, 'primary': True}], 'exists': True}
         assert registry.state()['projectId'] == project['id']
         assert registry.state()['revision'] == revision + 1
         for session in sessions:
@@ -249,4 +250,111 @@ def test_project_changes_use_the_machine_auth_boundary(tmp_path, method, headers
                                         json={'path': str(tmp_path)})
         assert response.status == 403
         assert runtime.machine_registry.state() == before
+    run_fake(tmp_path, scenario)
+
+
+def test_create_patch_list_and_delete_multi_folder_project(tmp_path):
+    async def scenario(client, runtime):
+        dir_a = tmp_path / 'dir_a'
+        dir_b = tmp_path / 'dir_b'
+        dir_c = tmp_path / 'dir_c'
+        dir_a.mkdir()
+        dir_b.mkdir()
+        dir_c.mkdir()
+        canon_a = os.path.normcase(str(dir_a.resolve()))
+        canon_b = os.path.normcase(str(dir_b.resolve()))
+        canon_c = os.path.normcase(str(dir_c.resolve()))
+
+        create_res = await client.post('/api/agent/machines/projects', headers=ADMIN, json={
+            'folders': [
+                {'path': str(dir_a), 'primary': False},
+                {'path': str(dir_b), 'primary': True},
+            ],
+        })
+        assert create_res.status == 200
+        created = await create_res.json()
+        assert created['path'] == canon_b
+        assert created['name'] == 'dir_b'
+        assert created['folders'] == [
+            {'path': canon_a, 'primary': False},
+            {'path': canon_b, 'primary': True},
+        ]
+
+        cfg_res = await client.get('/api/agent/machines/configuration', headers=ADMIN)
+        assert cfg_res.status == 200
+        cfg = await cfg_res.json()
+        listed = next(p for p in cfg['projects'] if p['id'] == created['id'])
+        assert listed['folders'] == [
+            {'path': canon_a, 'primary': False},
+            {'path': canon_b, 'primary': True},
+        ]
+
+        session = bound_session(runtime, created['id'])
+        patch_res = await client.patch(project_url(created['id']), headers=ADMIN, json={
+            'folders': [
+                {'path': str(dir_a), 'primary': True},
+                {'path': str(dir_c), 'primary': False},
+            ],
+        })
+        assert patch_res.status == 200
+        patched = await patch_res.json()
+        assert patched['path'] == canon_a
+        assert patched['name'] == 'dir_b'
+        assert patched['folders'] == [
+            {'path': canon_a, 'primary': True},
+            {'path': canon_c, 'primary': False},
+        ]
+        assert runtime.machine_registry.binding(session['id'])['workspace'] == canon_a
+
+        del_res = await client.delete(project_url(created['id']), headers=ADMIN)
+        assert del_res.status == 200
+        rows = runtime.store.db.execute(
+            'SELECT * FROM web_machine_project_folders WHERE project_id=?',
+            (created['id'],),
+        ).fetchall()
+        assert rows == []
+    run_fake(tmp_path, scenario)
+
+
+def test_project_folders_validation_rejects_empty_duplicate_nested_and_unc(tmp_path):
+    async def scenario(client, runtime):
+        dir_a = tmp_path / 'alpha'
+        dir_sub = dir_a / 'nested'
+        dir_b = tmp_path / 'beta'
+        dir_sub.mkdir(parents=True)
+        dir_b.mkdir()
+
+        for bad_folders in [
+            [],
+            [{'path': str(dir_a), 'primary': True}, {'path': str(dir_a / '.'), 'primary': False}],
+            [{'path': str(dir_a), 'primary': True}, {'path': str(dir_sub), 'primary': False}],
+            [{'path': str(dir_sub), 'primary': True}, {'path': str(dir_a), 'primary': False}],
+            [{'path': str(dir_a), 'primary': True}, {'path': str(dir_b), 'primary': True}],
+            [{'path': '\\\\server\\share\\folder', 'primary': True}],
+        ]:
+            res = await client.post('/api/agent/machines/projects', headers=ADMIN, json={'folders': bad_folders})
+            assert res.status == 400
+            assert (await res.json())['code'] == 'PROJECT_PATH_INVALID'
+    run_fake(tmp_path, scenario)
+
+
+def test_project_folders_migration_on_old_db_is_idempotent(tmp_path):
+    from agentbox.sandbox.machine_router import MachineRegistry
+    async def scenario(_client, runtime):
+        db = runtime.store.db
+        project = runtime.machine_registry.active_project()
+        db.execute('DROP TABLE web_machine_project_folders')
+        db.commit()
+
+        migrated = MachineRegistry(runtime.store)
+        reloaded = migrated.project(project['id'])
+        assert reloaded['folders'] == [{'path': project['path'], 'primary': True}]
+
+        migrated_again = MachineRegistry(runtime.store)
+        assert migrated_again.project(project['id'])['folders'] == [{'path': project['path'], 'primary': True}]
+        rows = db.execute(
+            'SELECT path, position FROM web_machine_project_folders WHERE project_id=?',
+            (project['id'],),
+        ).fetchall()
+        assert [(r['path'], r['position']) for r in rows] == [(project['path'], 0)]
     run_fake(tmp_path, scenario)

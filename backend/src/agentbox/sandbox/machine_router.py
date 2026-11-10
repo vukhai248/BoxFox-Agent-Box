@@ -32,6 +32,12 @@ class MachineRegistry:
                 revision INTEGER NOT NULL, mode TEXT NOT NULL, project_id TEXT);
             CREATE TABLE IF NOT EXISTS web_machine_projects (
                 id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS web_machine_project_folders (
+                project_id TEXT NOT NULL, path TEXT NOT NULL, position INTEGER NOT NULL,
+                PRIMARY KEY (project_id, path));
+            INSERT OR IGNORE INTO web_machine_project_folders(project_id, path, position)
+                SELECT id, path, 0 FROM web_machine_projects
+                WHERE id NOT IN (SELECT project_id FROM web_machine_project_folders);
         ''')
         # Bản desktop chạy tiến trình ở chế độ host và không có box nào để trỏ tới, nên cấu hình
         # mặc định phải là host NGAY TỪ DÒNG ĐẦU TIÊN — nếu không, giao diện mở ra đã nói "Docker"
@@ -65,11 +71,24 @@ class MachineRegistry:
         except Exception:
             pass
 
+    def _folders(self, project_id, primary_path):
+        rows = self.db.execute(
+            'SELECT path FROM web_machine_project_folders WHERE project_id=? ORDER BY position, rowid',
+            (project_id,),
+        ).fetchall()
+        if not rows:
+            return [{'path': primary_path, 'primary': True}]
+        folders = [{'path': r['path'], 'primary': r['path'] == primary_path} for r in rows]
+        if not any(f['primary'] for f in folders):
+            folders.insert(0, {'path': primary_path, 'primary': True})
+        return folders
+
     def project(self, project_id):
         row = self.db.execute('SELECT * FROM web_machine_projects WHERE id=?', (project_id,)).fetchone()
         if not row:
             raise MachineError('PROJECT_NOT_FOUND', 'Chọn lại folder dự án.', 404)
-        return {key: row[key] for key in ('id', 'path', 'name')}
+        return {**{key: row[key] for key in ('id', 'path', 'name')},
+                'folders': self._folders(row['id'], row['path'])}
 
     def state(self):
         row = dict(self.db.execute('SELECT * FROM web_machine_settings WHERE singleton=1').fetchone())
@@ -78,6 +97,7 @@ class MachineRegistry:
                 # không mời chuyển sang Docker khi bản này không có box nào (xem `update`).
                 'processMode': self.process_mode,
                 'projects': [{**{key: p[key] for key in ('id', 'path', 'name')},
+                              'folders': self._folders(p['id'], p['path']),
                               'exists': Path(p['path']).is_dir()} for p in
                              self.db.execute('SELECT * FROM web_machine_projects ORDER BY name,path')]}
 
@@ -93,38 +113,119 @@ class MachineRegistry:
 
     @staticmethod
     def _project_path(path):
-        candidate = Path(str(path or '')).expanduser()
-        if not path or not candidate.is_absolute() or not candidate.is_dir():
+        if isinstance(path, Path):
+            path = str(path)
+        if not isinstance(path, str) or not path.strip() or any(ord(char) < 32 for char in path):
+            raise MachineError('PROJECT_PATH_INVALID', 'Cần đường dẫn tuyệt đối tới folder đang tồn tại.')
+        text = path.strip()
+        if text[:2] in ('\\\\', '//', '\\/', '/\\'):
+            raise MachineError('PROJECT_PATH_INVALID', 'Không hỗ trợ đường dẫn mạng UNC hoặc thiết bị.')
+        candidate = Path(text).expanduser()
+        if not candidate.is_absolute() or not candidate.is_dir():
             raise MachineError('PROJECT_PATH_INVALID', 'Cần đường dẫn tuyệt đối tới folder đang tồn tại.')
         candidate = candidate.resolve(strict=True)
+        if str(candidate)[:2] in ('\\\\', '//', '\\/', '/\\'):
+            raise MachineError('PROJECT_PATH_INVALID', 'Không hỗ trợ đường dẫn mạng UNC hoặc thiết bị.')
         if candidate == Path(candidate.anchor):
             raise MachineError('PROJECT_ROOT_TOO_BROAD', 'Chọn folder dự án, không chọn toàn bộ ổ đĩa.')
         return candidate
 
-    def register(self, path, name=None):
+    def _normalize_folders(self, path=None, folders=None):
+        if folders is None:
+            candidate = self._project_path(path)
+            canonical = os.path.normcase(str(candidate))
+            return candidate, canonical, [{'path': canonical, 'primary': True}]
+        if not isinstance(folders, list) or not folders:
+            raise MachineError('PROJECT_PATH_INVALID', 'Cần ít nhất một folder cho dự án.')
+        entries = []
+        seen = set()
+        for item in folders:
+            if isinstance(item, dict):
+                raw_path = item.get('path')
+                primary_val = item.get('primary', False)
+                if not isinstance(primary_val, bool):
+                    raise MachineError('PROJECT_PATH_INVALID', 'Trường primary phải là boolean.')
+                is_primary = primary_val
+            elif isinstance(item, (str, Path)):
+                raw_path = item
+                is_primary = False
+            else:
+                raise MachineError('PROJECT_PATH_INVALID', 'Danh sách folder không hợp lệ.')
+            cand = self._project_path(raw_path)
+            canon = os.path.normcase(str(cand))
+            if canon in seen:
+                raise MachineError('PROJECT_PATH_INVALID', 'Không được trùng lặp folder trong cùng dự án.')
+            seen.add(canon)
+            entries.append({'candidate': cand, 'canonical': canon, 'primary': is_primary})
+        for i, a in enumerate(entries):
+            pa = Path(a['canonical'])
+            for j, b in enumerate(entries):
+                if i != j and pa.is_relative_to(Path(b['canonical'])):
+                    raise MachineError('PROJECT_PATH_INVALID', 'Không được chọn folder nằm trong một folder khác của dự án.')
+        primaries = [e for e in entries if e['primary']]
+        if len(primaries) > 1:
+            raise MachineError('PROJECT_PATH_INVALID', 'Chỉ được chọn một folder chính.')
+        if len(primaries) == 1:
+            primary_entry = primaries[0]
+            if path is not None:
+                path_canon = os.path.normcase(str(self._project_path(path)))
+                if path_canon != primary_entry['canonical']:
+                    raise MachineError('PROJECT_PATH_INVALID', 'Folder chính không khớp với path.')
+        elif path is not None:
+            path_canon = os.path.normcase(str(self._project_path(path)))
+            matched = next((e for e in entries if e['canonical'] == path_canon), None)
+            if matched is None:
+                raise MachineError('PROJECT_PATH_INVALID', 'Folder chính phải nằm trong danh sách folders.')
+            matched['primary'] = True
+            primary_entry = matched
+        else:
+            entries[0]['primary'] = True
+            primary_entry = entries[0]
+        normalized = [{'path': e['canonical'], 'primary': e['primary']} for e in entries]
+        return primary_entry['candidate'], primary_entry['canonical'], normalized
+
+    def register(self, path=None, name=None, folders=None):
         if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name)):
             raise MachineError('PROJECT_NAME_INVALID', 'Tên dự án cần 1–120 ký tự, không có ký tự điều khiển.')
-        candidate = self._project_path(path)
-        canonical = os.path.normcase(str(candidate))
+        candidate, canonical, normalized_folders = self._normalize_folders(path, folders)
         existing = self.db.execute('SELECT id FROM web_machine_projects WHERE path=?', (canonical,)).fetchone()
         if existing:
+            if folders is not None:
+                with self.db:
+                    self.db.execute('DELETE FROM web_machine_project_folders WHERE project_id=?', (existing['id'],))
+                    self.db.executemany(
+                        'INSERT INTO web_machine_project_folders(project_id, path, position) VALUES(?,?,?)',
+                        [(existing['id'], item['path'], idx) for idx, item in enumerate(normalized_folders)],
+                    )
             return self.project(existing['id'])
         # IDs identify registrations, not paths: re-adding a deleted folder must not revive bindings.
         project_id = uuid.uuid4().hex[:24]
-        self.db.execute('INSERT OR IGNORE INTO web_machine_projects(id,path,name) VALUES(?,?,?)',
-                        (project_id, canonical, name.strip() if name is not None else candidate.name))
-        self.db.commit()
+        with self.db:
+            self.db.execute('INSERT OR IGNORE INTO web_machine_projects(id,path,name) VALUES(?,?,?)',
+                            (project_id, canonical, name.strip() if name is not None else candidate.name))
+            self.db.execute('DELETE FROM web_machine_project_folders WHERE project_id=?', (project_id,))
+            self.db.executemany(
+                'INSERT INTO web_machine_project_folders(project_id, path, position) VALUES(?,?,?)',
+                [(project_id, item['path'], idx) for idx, item in enumerate(normalized_folders)],
+            )
         return self.project(project_id)
 
-    def rebind(self, project_id, path):
-        self.project(project_id)
-        candidate = self._project_path(path)
-        canonical = os.path.normcase(str(candidate))
+    def rebind(self, project_id, path=None, folders=None, name=None):
+        current = self.project(project_id)
+        if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name)):
+            raise MachineError('PROJECT_NAME_INVALID', 'Tên dự án cần 1–120 ký tự, không có ký tự điều khiển.')
+        candidate, canonical, normalized_folders = self._normalize_folders(path, folders)
+        new_name = name.strip() if name is not None else (candidate.name if path is not None else current['name'])
         changed_sessions = []
         try:
             with self.db:
                 self.db.execute('UPDATE web_machine_projects SET path=?,name=? WHERE id=?',
-                                (canonical, candidate.name, project_id))
+                                (canonical, new_name, project_id))
+                self.db.execute('DELETE FROM web_machine_project_folders WHERE project_id=?', (project_id,))
+                self.db.executemany(
+                    'INSERT INTO web_machine_project_folders(project_id, path, position) VALUES(?,?,?)',
+                    [(project_id, item['path'], idx) for idx, item in enumerate(normalized_folders)],
+                )
                 # Commit the row and every binding together; update_config() commits individually.
                 for sid, config in self.store.all_configs().items():
                     binding = config.get('machineBinding') if isinstance(config, dict) else None
@@ -145,6 +246,7 @@ class MachineRegistry:
     def remove(self, project_id):
         self.project(project_id)
         with self.db:
+            self.db.execute('DELETE FROM web_machine_project_folders WHERE project_id=?', (project_id,))
             self.db.execute('DELETE FROM web_machine_projects WHERE id=?', (project_id,))
             self.db.execute('UPDATE web_machine_settings SET revision=revision+1, '
                             'project_id=CASE WHEN project_id=? THEN NULL ELSE project_id END WHERE singleton=1',
@@ -610,7 +712,7 @@ def register_routes(app, runtime):
                 result = registry.state() if request.method == 'GET' else registry.update(await request.json())
             elif op == 'projects':
                 value = await request.json()
-                result = registry.register(value.get('path'), value.get('name'))
+                result = registry.register(value.get('path'), value.get('name'), folders=value.get('folders'))
             elif op == 'pick-folder':
                 value = await request.json()
                 if picker_lock.locked():
@@ -634,7 +736,8 @@ def register_routes(app, runtime):
                 registry.remove(project_id)
                 return web.json_response({'ok': True})
             values = await request.json()
-            return web.json_response(registry.rebind(project_id, values.get('path')))
+            return web.json_response(registry.rebind(project_id, values.get('path'),
+                                                     folders=values.get('folders'), name=values.get('name')))
         except MachineError as exc:
             return web.json_response({'error': f'{exc.code}: {exc}', 'code': exc.code}, status=exc.status)
     app.router.add_patch('/api/agent/machines/projects/{pid}', project_change)

@@ -37,12 +37,24 @@ def register(app, runtime):
 
     async def agent_action(request):
         from .app_surface import error
+        from ..cli_agents.probe import probe
+        from ..cli_agents.runner import CliAgentError
         scanner = scanner_for(runtime)
         cli = request.match_info['cli']
         try:
             scanner.require(cli)
         except ValueError:
             return error('CLI_AGENT_NOT_FOUND', 'CLI agent not found.', 404)
+        if request.path.endswith('/test'):
+            try:
+                raw = await request.read() if request.can_read_body else b''
+                body = await request.json() if raw.strip() else {}
+            except ValueError:
+                return error('REQUEST_INVALID', 'body must be valid JSON', 400)
+            try:
+                return web.json_response(await probe(runtime, cli, body, scanner=scanner))
+            except CliAgentError as exc:
+                return error(exc.code, exc.message, exc.status)
         if request.path.endswith('/models'):
             result = await scanner.models(cli, refresh=request.query.get('refresh') == '1')
         elif request.path.endswith('/connect'):
@@ -56,3 +68,4 @@ def register(app, runtime):
     app.router.add_post('/api/agent/cli-agents/{cli}/connect', agent_action)
     app.router.add_post('/api/agent/cli-agents/{cli}/disconnect', agent_action)
     app.router.add_get('/api/agent/cli-agents/{cli}/models', agent_action)
+    app.router.add_post('/api/agent/cli-agents/{cli}/test', agent_action)

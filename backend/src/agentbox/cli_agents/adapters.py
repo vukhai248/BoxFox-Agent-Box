@@ -218,7 +218,7 @@ class ClaudeAdapter(Adapter):
             meta['reason'] = 'CLI sub-agent reported an error.'
         return [('child', dict(meta))]
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
         self._mode(mode)
         permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
         args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
@@ -230,6 +230,10 @@ class ClaudeAdapter(Adapter):
             args += ['--resume', resume_id]
         if pr_mode:
             args += ['--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr:*)']
+        else:
+            for d in add_dirs or ():
+                if d:
+                    args += ['--add-dir', str(d)]
         return args
 
     def feed(self, event: dict) -> list[Event]:
@@ -297,7 +301,7 @@ class ClaudeAdapter(Adapter):
 
 
 class CodexAdapter(Adapter):
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
         self._mode(mode)
         # BoxFox already asks the owner to trust the project folder; Codex's own
         # git/trust gate would refuse non-git folders. It does not widen permissions.
@@ -310,6 +314,10 @@ class CodexAdapter(Adapter):
             args += ['--model', model_id]
         if effort:
             args += ['-c', f'model_reasoning_effort="{effort}"']
+        if not pr_mode:
+            for d in add_dirs or ():
+                if d:
+                    args += ['--add-dir', str(d)]
         if resume_id:
             args += ['resume', resume_id]
         return args + ['-']
@@ -346,7 +354,7 @@ class AgyAdapter(Adapter):
     # different, multi-turn protocol; do not send a plain prompt through it.
     prompt_in_argv = True
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
         self._mode(mode)
         args = ['--output-format', 'stream-json']
         if mode == 'full-machine':
@@ -361,6 +369,10 @@ class AgyAdapter(Adapter):
             args += ['--model', model_id]
         if resume_id:
             args += ['--conversation', resume_id]
+        if not pr_mode:
+            for d in add_dirs or ():
+                if d:
+                    args += ['--add-dir', str(d)]
         # No shell allow rules: print mode may soft-deny commands, even in plan.
         return args
 
@@ -466,7 +478,8 @@ class OpenCodeAdapter(Adapter):
         # https://github.com/anomalyco/opencode/blob/v1.2.15/packages/opencode/src/config/config.ts
         return {'OPENCODE_CONFIG_CONTENT': json.dumps(config), 'OPENCODE_PERMISSION': json.dumps(permission)}
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
+        # `opencode run --help` has no `--add-dir` flag; extra source folders are skipped.
         self._mode(mode)
         if not self._v1 and mode != 'full-machine':
             raise ValueError('OpenCode runtime permission overrides are unsupported; choose Claude/Codex for restricted permissions.')

@@ -254,3 +254,49 @@ print(json.dumps({'type':'result','subtype':'success','result':os.getcwd()}),flu
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+
+def test_multi_folder_project_passes_existing_extra_dirs_via_add_dir(tmp_path):
+    from agentbox.sandbox.machine_router import MachineRegistry
+
+    async def scenario():
+        primary = tmp_path / 'primary'
+        extra_ok = tmp_path / 'extra_ok'
+        extra_missing = tmp_path / 'extra_missing'
+        primary.mkdir()
+        extra_ok.mkdir()
+        extra_missing.mkdir()
+
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import json,os,sys
+sys.stdin.read()
+payload = json.dumps({'cwd': os.getcwd(), 'argv': sys.argv[1:]})
+print(json.dumps({'type':'result','subtype':'success','result':payload}),flush=True)
+''')
+        registry = runtime.machine_registry = MachineRegistry(runtime.store)
+        project = registry.register(folders=[
+            {'path': str(primary), 'primary': True},
+            {'path': str(extra_ok), 'primary': False},
+            {'path': str(extra_missing), 'primary': False},
+        ])
+        extra_missing.rmdir()
+        config = runtime.store.get(sid)['config']
+        config['machineBinding'] = registry.new_binding({
+            'machineSelection': {'mode': 'host', 'projectId': project['id']}})
+        runtime.store.update_config(sid, config)
+        try:
+            await runner.submit(sid, {'prompt': 'check dirs', 'route': {'cli': 'claude'}})
+            await runtime.tasks[sid]
+            session = runtime.store.get(sid)
+            assert session['status'] == 'completed'
+            captured = json.loads(session['messages'][-1]['content'])
+            assert captured['cwd'] == str(primary.resolve())
+            idx = captured['argv'].index('--add-dir')
+            assert captured['argv'][idx:idx + 2] == ['--add-dir', str(extra_ok.resolve())]
+            assert captured['argv'].count('--add-dir') == 1
+            assert str(extra_missing.resolve()) not in captured['argv']
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

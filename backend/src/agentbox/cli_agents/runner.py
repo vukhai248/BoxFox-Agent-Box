@@ -90,6 +90,36 @@ class CliRunner:
             raise CliAgentError('CLI_AGENT_PROJECT_MISSING', f'Project folder not found: {workspace}. Pick the folder again.', 409)
         return str(Path(workspace).resolve())
 
+    def _extra_dirs(self, sid, config, cwd):
+        registry = getattr(self.runtime, 'machine_registry', None)
+        if registry is None:
+            return []
+        from ..api.app_surface import binding_of
+        binding = binding_of(self.runtime, sid, config)
+        project_id = binding.get('projectId')
+        if not project_id:
+            return []
+        try:
+            project = registry.project(project_id)
+        except Exception:
+            return []
+        primary_canon = os.path.normcase(str(Path(cwd).resolve()))
+        extra = []
+        for item in project.get('folders') or []:
+            if not isinstance(item, dict) or item.get('primary'):
+                continue
+            raw_path = item.get('path')
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                continue
+            cand = Path(raw_path)
+            if not cand.is_dir():
+                continue
+            resolved = str(cand.resolve())
+            if os.path.normcase(resolved) == primary_canon:
+                continue
+            extra.append(resolved)
+        return extra
+
     def _mode(self, sid):
         executor = self.runtime.executor
         # Same policy hierarchy used by host tools and /permissions. Absence is restrictive.
@@ -167,9 +197,10 @@ class CliRunner:
                 resume = None
             try:
                 pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
+                add_dirs = [] if pr_mode else self._extra_dirs(sid, config, cwd)
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
                                               effort=route.get('effort'), effort_supported=effort_supported,
-                                              pr_mode=pr_mode)
+                                              pr_mode=pr_mode, add_dirs=add_dirs)
                 turn_prompt = prompt
                 from ..delegation.mcp_bridge import supports_mcp
                 if supports_mcp(route['cli'], version):

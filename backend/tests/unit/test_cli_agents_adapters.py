@@ -327,3 +327,23 @@ def test_claude_parallel_children_use_separate_stream_deduplication():
 @pytest.mark.parametrize('cli', ['codex', 'opencode', 'agy'])
 def test_cli_internal_subagent_trace_requires_recorded_sample(cli):
     pass
+
+
+
+def test_adapters_add_dir_argv_and_pr_mode_skip():
+    dirs = ['D:\\work\\extra-1', 'D:\\work\\extra-2']
+
+    claude_argv = get_adapter('claude').argv(model_id='sonnet', resume_id='r1', add_dirs=dirs)
+    assert claude_argv[-4:] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
+    assert '--add-dir' not in get_adapter('claude').argv(pr_mode=True, add_dirs=dirs)
+
+    codex_argv = get_adapter('codex').argv(model_id='gpt-5.4', resume_id='t1', add_dirs=dirs)
+    assert codex_argv[-7:] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2', 'resume', 't1', '-']
+    assert '--add-dir' not in get_adapter('codex').argv(pr_mode=True, add_dirs=dirs)
+
+    agy_argv = get_adapter('agy').argv(model_id='gemini-3.1-pro', resume_id='c1', add_dirs=dirs)
+    assert agy_argv[-4:] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
+    assert '--add-dir' not in get_adapter('agy').argv(pr_mode=True, add_dirs=dirs)
+
+    opencode_argv = get_adapter('opencode', version='1.2.15').argv(model_id='anthropic/claude', add_dirs=dirs)
+    assert '--add-dir' not in opencode_argv
