@@ -250,6 +250,9 @@ class CliRunner:
                 cwd = str(Path(shared).resolve())
                 env = {**env, 'BOXFOX_PR_WORKTREE': cwd}
             return await self._run_in_workspace(sid, prompt, args, env, cwd, adapter, turn, config)
+        worktree = config.get('worktree') if isinstance(config.get('worktree'), dict) else {}
+        if worktree.get('enabled') and not config.get('prMode', False):
+            return await self._run_in_task_worktree(sid, prompt, args, env, adapter, turn, config, worktree)
         if not config.get('prMode', False):
             return await self._run_in_workspace(sid, prompt, args, env, cwd, adapter, turn, config)
         from ..api.routes_pull_requests import service_for
@@ -292,13 +295,29 @@ class CliRunner:
         finally:
             self.shipping.discard(sid)
 
-    def _preparation_failed(self, sid, turn, status, code=None):
+    async def _run_in_task_worktree(self, sid, prompt, args, env, adapter, turn, config, worktree):
+        """"New worktree" tasks work in a local worktree; nothing is committed or shipped."""
+        from ..api.routes_pull_requests import service_for
+        from ..pull_requests import PrError
+        try:
+            record = await service_for(self.runtime).task_worktree(sid, worktree.get('base'))
+        except asyncio.CancelledError:
+            self._preparation_failed(sid, turn, 'stopped')
+            return
+        except Exception as exc:
+            code = exc.code if isinstance(exc, PrError) else 'WORKTREE_FAILED'
+            message = exc.message if isinstance(exc, PrError) else 'Unable to prepare the task worktree.'
+            self._preparation_failed(sid, turn, 'error', code, message)
+            return
+        return await self._run_in_workspace(sid, prompt, args, {**env, 'BOXFOX_PR_WORKTREE': record['worktree']},
+                                            record['worktree'], adapter, turn, config)
+
+    def _preparation_failed(self, sid, turn, status, code=None, message='Unable to prepare the task PR worktree.'):
         store = self.runtime.store
         store.save(sid, store.get(sid)['messages'], status)
         store.emit(sid, 'turn_end', {'turnId': turn, 'step': 1, 'status': status, 'durationMs': 0})
         if code:
-            store.emit(sid, 'error', {'code': code, 'message': 'Unable to prepare the task PR worktree.',
-                                      'error': 'Unable to prepare the task PR worktree.'})
+            store.emit(sid, 'error', {'code': code, 'message': message, 'error': message})
         else:
             store.emit(sid, 'finish', {'status': status})
 

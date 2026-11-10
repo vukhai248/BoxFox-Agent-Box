@@ -797,6 +797,8 @@ def create_app(runtime):
     # Read-only project workspace for the new app's side pane: read, search, git status/diff.
     if getattr(runtime, 'machine_registry', None) is not None:
         project_workspace.register(app, runtime)
+        from .routes_git_branches import register as register_branches
+        register_branches(app, runtime)
     # Model providers the harness calls directly (BACKEND-PLAN §2.4; `BOXFOX_MODEL_GATEWAY=direct`).
     routes_providers.register(app, runtime)
     routes_cli_agents.register(app, runtime)

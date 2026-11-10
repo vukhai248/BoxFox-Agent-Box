@@ -37,6 +37,10 @@ def build(ctx):
                 raise ApiError('CLI_AGENT_ROUTE_INVALID', 'agent must have kind cli and a supported cli.')
             route = validate_route({k: v for k, v in agent.items() if k != 'kind'})
             agent = {'kind': 'cli', **route}
+        worktree = value.pop('worktree', None)
+        if worktree is not None:
+            from .routes_git_branches import task_worktree_option
+            worktree = task_worktree_option(worktree)
         # The router owns provider metadata (context window AND its source label). Read it once per
         # session and hand the whole record to the harness: `runtime.resolve_context_window` reads the
         # number and the label together, so nothing here may overwrite the request's own value — a copy
@@ -78,10 +82,13 @@ def build(ctx):
             created = runtime.create(value)
         except MachineError as exc:
             raise ApiError(exc.code, str(exc), exc.status) from None
-        if agent:
+        if agent or worktree:
             config = created['config']
-            config['agent'] = agent
-            config['route'] = {k: v for k, v in agent.items() if k != 'kind'}
+            if agent:
+                config['agent'] = agent
+                config['route'] = {k: v for k, v in agent.items() if k != 'kind'}
+            if worktree:
+                config['worktree'] = worktree
             runtime.store.update_config(created['id'], config)
         # The old UI (saved machine mode `docker`, or an explicit selection) still always gets its
         # session, exactly as before; the Box is started for it now, and its first turn reports

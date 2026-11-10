@@ -163,6 +163,10 @@ EXPECTED_ROUTES = [
     ('GET', '/api/agent/machines/projects/{pid}/git/status'),
     ('HEAD', '/api/agent/machines/projects/{pid}/git/diff'),
     ('GET', '/api/agent/machines/projects/{pid}/git/diff'),
+    # Local branches and switching (`api/routes_git_branches.py`).
+    ('HEAD', '/api/agent/machines/projects/{pid}/git/branches'),
+    ('GET', '/api/agent/machines/projects/{pid}/git/branches'),
+    ('POST', '/api/agent/machines/projects/{pid}/git/switch'),
     # Model providers called directly (`api/routes_providers.py`, BACKEND-PLAN §2.4).
     ('HEAD', '/api/agent/providers'),
     ('GET', '/api/agent/providers'),

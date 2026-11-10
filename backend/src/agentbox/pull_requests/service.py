@@ -178,14 +178,15 @@ class PullRequestService(DescriptionMixin, ReviewMixin):
         await git.run(wt, 'checkout', record['branch'])
         self.store.set_operation(record['sessionId'], None)
 
-    async def _prepare(self, sid, project, repo, body):
+    async def _prepare(self, sid, project, repo, body, *, start=None):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', sid):
             raise PrError('REQUEST_INVALID', 'Session identifier is not a safe worktree directory name.')
         wt = self.profile / 'pr-worktrees' / sid
         title = body.get('title') or self._session(sid).get('config', {}).get('title') or 'Task changes'
         base = body.get('base', 'main')
         prefix = body.get('prefix', 'boxfox/')
-        start = await self._base(repo, base)
+        if start is None:
+            start = await self._base(repo, base)
         if wt.exists():
             # Recover the creation window between worktree add and saving the record.
             branch = (await git.run(wt, 'branch', '--show-current')).stdout
@@ -280,6 +281,35 @@ class PullRequestService(DescriptionMixin, ReviewMixin):
                 self.check_review_target(None, expected_review)
                 record = await self._prepare(sid, project, repo, body)
             yield record
+
+    async def task_worktree(self, sid, base=None):
+        """Local worktree for a task started with "New worktree"; never fetches or pushes.
+
+        The record is the PR record, so the Changes tab reads it and PR mode can ship it later.
+        """
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            project = self._project(sid)
+            root = await git.run(project, 'rev-parse', '--show-toplevel', code='NOT_A_GIT_REPO',
+                                 message='The selected project is not a Git repository.')
+            repo = Path(root.stdout).resolve()
+            record = self.store.get(sid)
+            if record:
+                if record['projectPath'] != str(project) or record['repoRoot'] != str(repo):
+                    raise PrError('PROJECT_MISSING', "Restore the session's original project before continuing.", 409)
+                await self._recover_rotation(record)
+                await self._validate_tree(record)
+                return record
+            if not base:
+                base = (await git.run(repo, 'branch', '--show-current')).stdout
+            if not base:
+                raise PrError('BASE_REQUIRED', 'Pick a branch for the new worktree.', 409)
+            options({'base': base})
+            valid = await git.run(repo, 'check-ref-format', '--branch', base, check=False)
+            if valid.returncode:
+                raise PrError('REQUEST_INVALID', 'base is not a valid branch name.')
+            start = (await git.run(repo, 'rev-parse', '--verify', f'refs/heads/{base}^{{commit}}',
+                                   code='BASE_UNAVAILABLE', message='The base branch does not exist locally.')).stdout
+            return await self._prepare(sid, project, repo, {'base': base}, start=start)
 
     async def fingerprint(self, record):
         """Compare file contents, including dirty/untracked files left by earlier turns."""
