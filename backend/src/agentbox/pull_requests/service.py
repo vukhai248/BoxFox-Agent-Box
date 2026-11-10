@@ -1,0 +1,285 @@
+"""Task worktrees and PR lifecycle; no commands run in the owner's working tree."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+from pathlib import Path
+import re
+import tempfile
+import uuid
+
+from . import PrError
+from . import git
+from .gh import Gh
+from .store import PrStore
+
+FIELDS = 'number,state,isDraft,mergedAt,headRefOid,url,title,statusCheckRollup'
+
+
+def options(body):
+    if not isinstance(body, dict):
+        raise PrError('REQUEST_INVALID', 'Ship body must be a JSON object.')
+    for key in ('title', 'body', 'template', 'base', 'prefix', 'commitMessage'):
+        if key in body and (not isinstance(body[key], str) or '\0' in body[key]):
+            raise PrError('REQUEST_INVALID', f'{key} must be a string without NUL characters.')
+    for key in ('draft', 'reopen', 'newPr'):
+        if key in body and not isinstance(body[key], bool):
+            raise PrError('REQUEST_INVALID', f'{key} must be a boolean.')
+    if body.get('reopen') and body.get('newPr'):
+        raise PrError('REQUEST_INVALID', 'Choose either reopen or newPr.')
+    # These become refs, never options or revision expressions. Git also validates the full ref.
+    for key, default in (('base', 'main'), ('prefix', 'boxfox/')):
+        value = body.get(key, default)
+        if key == 'prefix' and value == '':
+            continue
+        if (not re.fullmatch(r'[A-Za-z0-9_/.-]{1,100}', value) or value.startswith(('-', '/', '.'))
+                or '..' in value or '@{' in value):
+            raise PrError('REQUEST_INVALID', f'{key} must be a valid branch name or prefix.')
+    for key in ('title', 'commitMessage'):
+        if key in body and not body[key].strip():
+            raise PrError('REQUEST_INVALID', f'{key} must not be empty.')
+    return body
+
+
+class PullRequestService:
+    def __init__(self, runtime):
+        self.runtime = runtime
+        self.profile = Path(runtime.store.path).resolve().parent
+        self.store = PrStore(runtime.store.db)
+        self.gh = Gh()
+        self.locks = {}
+
+    def _session(self, sid):
+        try:
+            return self.runtime.store.get(sid)
+        except KeyError:
+            raise PrError('SESSION_NOT_FOUND', 'Session not found.', 404) from None
+
+    def _project(self, sid):
+        from ..api.app_surface import binding_of
+        session = self._session(sid)
+        binding = binding_of(self.runtime, sid, session.get('config', {}))
+        workspace = binding.get('workspace')
+        if binding.get('mode') != 'host' or not workspace or not Path(workspace).is_dir():
+            raise PrError('PROJECT_MISSING', 'Select an existing host project folder for this session.', 409)
+        registry = getattr(self.runtime, 'machine_registry', None)
+        if registry is not None:
+            try:
+                registered = registry.project(binding.get('projectId'))
+                if Path(registered['path']).resolve() != Path(workspace).resolve():
+                    raise ValueError()
+            except Exception:
+                raise PrError('PROJECT_MISSING', 'Select the registered host project again.', 409) from None
+        return Path(workspace).resolve()
+
+    async def status(self, sid):
+        self._session(sid)
+        record = self.store.get(sid) or {'state': 'none'}
+        return {**record, **await self.gh.capabilities(self.profile)}
+
+    async def refresh(self, sid):
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            self._session(sid)
+            record = self.store.get(sid)
+            if not record or not record['number']:
+                return record or {'state': 'none'}
+            project = self._project(sid)
+            await self.gh.require(project)
+            await self._recover_rotation(record)
+            await self._validate_tree(record)
+            return await self._refresh(record)
+
+    async def _refresh(self, record):
+        doc = await self.gh.view(record['worktree'], record['number'], fields=FIELDS)
+        state = 'merged' if doc.get('mergedAt') else str(doc.get('state', '')).lower()
+        if state not in ('open', 'merged', 'closed'):
+            raise PrError('GH_FAILED', 'GitHub CLI returned an unknown PR state.', 502)
+        checks = []
+        for check in doc.get('statusCheckRollup') or []:
+            legacy = 'context' in check
+            raw = check.get('state', '').lower() if legacy else ''
+            checks.append({'name': check.get('name') or check.get('context') or '',
+                           'status': raw if legacy else str(check.get('status') or '').lower(),
+                           'conclusion': (raw if raw in ('success', 'failure', 'error') else None)
+                           if legacy else (str(check['conclusion']).lower() if check.get('conclusion') else None)})
+        return self.store.put({**record, 'state': state, 'draft': bool(doc.get('isDraft')),
+                               'headSha': doc.get('headRefOid') or record['headSha'],
+                               'url': doc['url'], 'title': doc.get('title') or record['title'], 'checks': checks})
+
+    async def _base(self, repo, base):
+        valid = await git.run(repo, 'check-ref-format', '--branch', base, check=False)
+        if valid.returncode:
+            raise PrError('REQUEST_INVALID', 'base is not a valid branch name.')
+        ref = f'refs/remotes/origin/{base}'
+        await git.run(repo, 'fetch', '--no-tags', 'origin', f'refs/heads/{base}:{ref}',
+                      message='Unable to fetch the PR base from origin.')
+        return (await git.run(repo, 'rev-parse', '--verify', ref)).stdout
+
+    def _branch(self, sid, title, prefix):
+        slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:45] or 'task'
+        short = hashlib.sha256(sid.encode()).hexdigest()[:6] + '-' + uuid.uuid4().hex[:6]
+        return f'{prefix}{slug}-{short}'
+
+    async def _validate_tree(self, record, *, branches=None):
+        wt = Path(record['worktree'])
+        expected = self.profile / 'pr-worktrees' / record['sessionId']
+        if wt != expected or wt.is_symlink() or not wt.is_dir():
+            raise PrError('WORKTREE_INVALID', 'The task worktree is missing or has moved. Restore it before shipping.', 409)
+        root = await git.run(wt, 'rev-parse', '--show-toplevel')
+        branch = await git.run(wt, 'branch', '--show-current')
+        common = (await git.run(wt, 'rev-parse', '--git-common-dir')).stdout
+        repo_common = (await git.run(record['repoRoot'], 'rev-parse', '--git-common-dir')).stdout
+        if (Path(root.stdout).resolve() != wt.resolve() or branch.stdout not in (branches or (record['branch'],))
+                or (wt / common).resolve() != (Path(record['repoRoot']) / repo_common).resolve()):
+            raise PrError('WORKTREE_INVALID', 'The task worktree repository or branch has changed.', 409)
+
+    async def _recover_rotation(self, record):
+        operation = self.store.operation(record['sessionId'])
+        if not operation:
+            return
+        await self._validate_tree(record, branches=(record['branch'], operation['branch']))
+        wt = record['worktree']
+        await git.run(wt, 'cherry-pick', '--abort', check=False)
+        # New edits were checkpointed on the old branch before rotation began. Returning
+        # there recovers even a crash between checkout/cherry-pick and the final DB save.
+        await git.run(wt, 'checkout', record['branch'])
+        self.store.set_operation(record['sessionId'], None)
+
+    async def _prepare(self, sid, project, repo, body):
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,127}', sid):
+            raise PrError('REQUEST_INVALID', 'Session identifier is not a safe worktree directory name.')
+        wt = self.profile / 'pr-worktrees' / sid
+        title = body.get('title') or self._session(sid).get('config', {}).get('title') or 'Task changes'
+        base = body.get('base', 'main')
+        prefix = body.get('prefix', 'boxfox/')
+        start = await self._base(repo, base)
+        if wt.exists():
+            # Recover the creation window between worktree add and saving the record.
+            branch = (await git.run(wt, 'branch', '--show-current')).stdout
+        else:
+            branch = self._branch(sid, title, prefix)
+            valid = await git.run(repo, 'check-ref-format', '--branch', branch, check=False)
+            if valid.returncode:
+                raise PrError('REQUEST_INVALID', 'prefix does not produce a valid branch name.')
+            wt.parent.mkdir(parents=True, exist_ok=True)
+            await git.run(repo, 'worktree', 'add', str(wt), '-b', branch, start)
+        record = {'sessionId': sid, 'projectPath': str(project), 'repoRoot': str(repo), 'worktree': str(wt),
+                  'branch': branch, 'base': base, 'number': None, 'url': None, 'title': title,
+                  'state': 'none', 'draft': body.get('draft', True), 'headSha': None,
+                  'lastReviewedSha': None, 'checks': []}
+        await self._validate_tree(record)
+        return self.store.put(record)
+
+    async def _commit(self, record, body):
+        wt = record['worktree']
+        dirty = await git.run(wt, 'status', '--porcelain=v1', '--untracked-files=all')
+        if dirty.stdout:
+            await git.run(wt, 'add', '--all', '--', '.')
+            await git.run(wt, '-c', 'user.name=BoxFox', '-c', 'user.email=boxfox@local',
+                          'commit', '-m', body.get('commitMessage') or body.get('title') or record['title'])
+
+    async def _rotate(self, record, body):
+        repo, wt = record['repoRoot'], record['worktree']
+        base = body.get('base', record['base'])
+        start = await self._base(repo, base)
+        # Preserve unshipped commits (including the just-committed dirty files). Closed PRs
+        # carry their whole diff; merged PRs carry only changes after their last pushed head.
+        ancestor = (self.store.pushed_sha(record['sessionId']) or record['headSha']) if record['state'] == 'merged' else start
+        commits = (await git.run(wt, 'rev-list', '--reverse', f'{ancestor}..HEAD')).stdout.splitlines()
+        if not commits:
+            raise PrError('NOTHING_TO_SHIP', 'The task has no new commits to put on another PR.', 409)
+        branch = self._branch(record['sessionId'], body.get('title') or record['title'],
+                              body.get('prefix', 'boxfox/'))
+        valid = await git.run(repo, 'check-ref-format', '--branch', branch, check=False)
+        if valid.returncode:
+            raise PrError('REQUEST_INVALID', 'prefix does not produce a valid branch name.')
+        self.store.set_operation(record['sessionId'], {'branch': branch})
+        try:
+            await git.run(wt, 'checkout', '-b', branch, start)
+            for commit in commits:
+                await git.run(wt, '-c', 'user.name=BoxFox', '-c', 'user.email=boxfox@local',
+                              'cherry-pick', commit)
+        except BaseException:
+            # All edits are committed on the previous task branch; recover without losing them.
+            await self._recover_rotation(record)
+            raise
+        return self.store.put({**record, 'branch': branch, 'base': base, 'number': None, 'url': None,
+                               'state': 'none', 'draft': body.get('draft', True),
+                               'title': body.get('title') or record['title'], 'headSha': None,
+                               'lastReviewedSha': None, 'checks': []}, finish_rotation=True)
+
+    async def ensure(self, sid, body=None):
+        body = options({} if body is None else body)
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            project = self._project(sid)
+            root = await git.run(project, 'rev-parse', '--show-toplevel', code='NOT_A_GIT_REPO',
+                                 message='The selected project is not a Git repository.')
+            repo = Path(root.stdout).resolve()
+            remote = await git.run(repo, 'remote', 'get-url', 'origin', check=False)
+            if remote.returncode or not remote.stdout:
+                raise PrError('NO_REMOTE', 'Configure an origin remote before shipping.', 409)
+            await self.gh.require(repo)
+            record = self.store.get(sid)
+            if record:
+                if record['projectPath'] != str(project) or record['repoRoot'] != str(repo):
+                    raise PrError('PROJECT_MISSING', 'Restore the session\'s original project before shipping.', 409)
+                await self._recover_rotation(record)
+                await self._validate_tree(record)
+                if record['number']:
+                    record = await self._refresh(record)
+            else:
+                record = await self._prepare(sid, project, repo, body)
+            if not record['number']:
+                # Recover gh create succeeding before the process saved its PR number.
+                existing = await self.gh.view(record['worktree'], record['branch'], optional=True)
+                if existing:
+                    record = self.store.put({**record, 'number': existing['number'], 'url': existing['url']})
+                    record = await self._refresh(record)
+            if record['state'] == 'closed' and not (body.get('reopen') or body.get('newPr')):
+                raise PrError('PR_CLOSED', 'The owner closed this PR. Choose reopen or newPr to continue.', 409)
+            if body.get('base', record['base']) != record['base'] and record['state'] not in ('merged', 'closed'):
+                raise PrError('REQUEST_INVALID', 'An existing task branch keeps its original base.')
+            await self._commit(record, body)
+            if record['state'] == 'merged' or (record['state'] == 'closed' and body.get('newPr')):
+                record = await self._rotate(record, body)
+            wt = record['worktree']
+            base_ref = f'refs/remotes/origin/{record["base"]}'
+            ahead = await git.run(wt, 'rev-list', '--count', f'{base_ref}..HEAD')
+            if int(ahead.stdout) == 0:
+                raise PrError('NOTHING_TO_SHIP', 'The task branch has no commits ahead of its base.', 409)
+            head = (await git.run(wt, 'rev-parse', 'HEAD')).stdout
+            # A normal push is safe and idempotent even if the remote advanced independently.
+            # Never use a cached headSha to skip this check or ever force a push.
+            await git.run(wt, 'push', '-u', 'origin', record['branch'], code='PUSH_REJECTED',
+                          message='Push rejected. Resolve the remote branch without force-pushing, then retry.')
+            self.store.mark_pushed(sid, head)
+            if record['state'] == 'closed':
+                await self.gh.run(wt, 'pr', 'reopen', str(record['number']))
+                record = {**record, 'state': 'open'}
+            if record['number'] and record['state'] == 'open':
+                return self.store.put({**record, 'headSha': head,
+                                       'checks': record['checks'] if head == record['headSha'] else []})
+            record = self.store.put({**record, 'draft': body.get('draft', record['draft']),
+                                     'title': body.get('title') or record['title']})
+            existing = await self.gh.view(wt, record['branch'], optional=True)
+            if not existing:
+                # The body is a file so multiline Markdown, quotes and shell metacharacters
+                # remain literal, and Windows command-line length limits do not truncate it.
+                title = body.get('title') or record['title']
+                content = body.get('body', body.get('template', ''))
+                fd, filename = tempfile.mkstemp(prefix='pr-body-', suffix='.md', dir=self.profile)
+                try:
+                    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
+                        stream.write(content)
+                    args = ['pr', 'create', '--title', title, '--body-file', filename,
+                            '--head', record['branch'], '--base', record['base']]
+                    if record['draft']:
+                        args.append('--draft')
+                    await self.gh.run(wt, *args)
+                finally:
+                    Path(filename).unlink(missing_ok=True)
+                existing = await self.gh.view(wt, record['branch'])
+            record = self.store.put({**record, 'number': existing['number'], 'url': existing['url'],
+                                     'title': body.get('title') or record['title'], 'state': 'open', 'headSha': head})
+            return await self._refresh(record)

@@ -55,6 +55,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -522,6 +523,59 @@ def fake_box_controller(monitor, delay=1.0, daemon=True):
     return ctrl
 
 
+class FakePullRequests:
+    """In-memory PR API for app work: never invokes host git or gh."""
+
+    def __init__(self, runtime, profile):
+        self.runtime, self.profile = runtime, profile
+        self.records = {}
+        self.number = 0
+
+    def session(self, sid):
+        from agentbox.pull_requests import PrError
+        try:
+            return self.runtime.store.get(sid)
+        except KeyError:
+            raise PrError('SESSION_NOT_FOUND', 'Session not found.', 404) from None
+
+    async def status(self, sid):
+        self.session(sid)
+        return {**self.records.get(sid, {'state': 'none'}), 'ghAvailable': True, 'authenticated': True}
+
+    async def refresh(self, sid):
+        self.session(sid)
+        return dict(self.records.get(sid, {'state': 'none'}))
+
+    async def ensure(self, sid, body=None):
+        from agentbox.api.app_surface import binding_of
+        from agentbox.pull_requests import PrError
+        from agentbox.pull_requests.service import options
+        body = options({} if body is None else body)
+        session = self.session(sid)
+        binding = binding_of(self.runtime, sid, session['config'])
+        workspace = binding.get('workspace')
+        if binding.get('mode') != 'host' or not workspace or not Path(workspace).is_dir():
+            raise PrError('PROJECT_MISSING', 'Select an existing host project folder for this session.', 409)
+        old = self.records.get(sid)
+        if old and old['state'] == 'closed' and not (body.get('reopen') or body.get('newPr')):
+            raise PrError('PR_CLOSED', 'The owner closed this PR. Choose reopen or newPr to continue.', 409)
+        if old and (old['state'] == 'open' or (old['state'] == 'closed' and body.get('reopen'))):
+            old.update(state='open', updatedAt=time.time())
+            return dict(old)
+        self.number += 1
+        title = body.get('title') or session['config'].get('title') or 'Task changes'
+        slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:45] or 'task'
+        record = {'sessionId': sid, 'projectPath': workspace, 'repoRoot': workspace,
+                  'worktree': str(self.profile / 'pr-worktrees' / sid),
+                  'branch': f'{body.get("prefix", "boxfox/")}{slug}-{sid[:6]}-{self.number}',
+                  'base': body.get('base', 'main'), 'number': self.number,
+                  'url': f'https://example.invalid/boxfox/fake/pull/{self.number}', 'title': title,
+                  'state': 'open', 'draft': body.get('draft', True), 'headSha': f'{self.number:040x}',
+                  'lastReviewedSha': None, 'checks': [], 'updatedAt': time.time()}
+        self.records[sid] = record
+        return dict(record)
+
+
 def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True, gateway='scripted',
           provider_transport=None, fake_cli=False):
     """Build `(app, runtime)`; importable by tests (`importlib` on this file).
@@ -580,6 +634,7 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
     commands = {cli: [sys.executable, fake_command, cli]
                 for cli in ('claude', 'codex', 'opencode', 'agy')} if fake_cli else {}
     runtime.cli_scanner = CliScanner(commands=commands, state_path=profile / 'cli-agents.json')
+    runtime.pr_service = FakePullRequests(runtime, profile)
     return create_app(runtime), runtime
 
 

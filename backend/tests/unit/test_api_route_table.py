@@ -179,6 +179,10 @@ EXPECTED_ROUTES = [
     ('POST', '/api/agent/cli-agents/{cli}/disconnect'),
     ('HEAD', '/api/agent/cli-agents/{cli}/models'),
     ('GET', '/api/agent/cli-agents/{cli}/models'),
+    ('HEAD', '/api/agent/sessions/{sid}/pr'),
+    ('GET', '/api/agent/sessions/{sid}/pr'),
+    ('POST', '/api/agent/sessions/{sid}/pr/ship'),
+    ('POST', '/api/agent/sessions/{sid}/pr/refresh'),
 ]
 
 

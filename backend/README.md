@@ -244,3 +244,89 @@ discovery. Fake CLIs start disconnected and use the same connect/disconnect
 routes; fake Codex provides offline `debug models` JSON, and fake OpenCode/agy
 provide offline `models` output. `hello`, `fail`,
 and `slow` exercise success, failure, and Stop.
+
+## Pull requests
+
+The task PR service lives in `agentbox.pull_requests`, independently of Work Graph shipping.
+It uses the session's durable Local/host `machineBinding`; the bound project must still exist
+and match its registered project. The owner's checkout and dirty files are never committed or
+checked out. Task changes belong in `<profile>/pr-worktrees/<sessionId>` on a generated branch.
+The record is saved in the harness SQLite database's `pr_records` table, including when the first
+ship creates an empty worktree and returns `NOTHING_TO_SHIP`. CLI turns are connected in Phase 2.
+
+All three routes use the normal harness authentication boundary:
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/api/agent/sessions/{sid}/pr` | Record plus `ghAvailable` and `authenticated` (capabilities cached for 60 seconds) |
+| POST | `/api/agent/sessions/{sid}/pr/ship` | Updated record |
+| POST | `/api/agent/sessions/{sid}/pr/refresh` | Record with current GitHub state/checks; no request body needed |
+
+Ship accepts a JSON object (every field is optional):
+
+```json
+{
+  "title": "Fix task navigation",
+  "body": "## Summary\n\nTemplate supplied by the app.",
+  "base": "main",
+  "prefix": "boxfox/",
+  "draft": true,
+  "commitMessage": "Fix task navigation",
+  "reopen": false,
+  "newPr": false
+}
+```
+
+`template` is an alias for `body`; `body` wins when both are supplied. Defaults are base `main`,
+prefix `boxfox/`, draft `true`, title from the session or `Task changes`, and commit message from
+the title. Settings are supplied by the app, rather than read from a backend settings file.
+An existing open PR keeps its base, branch and draft status. Subsequent ships commit changes
+in its task worktree and fast-forward push the same branch. Repeating a ship with the same HEAD
+is safe. A merged PR starts a new branch from a freshly fetched base, carrying only unshipped
+task commits. A closed PR returns `PR_CLOSED` until the owner chooses `reopen: true` or
+`newPr: true` (mutually exclusive). Starting a new PR after closure carries the previous diff.
+Conflict failures preserve the edits on the previous task branch. There are no force pushes,
+merges, ready-for-review changes, review requests or GitHub review comments.
+
+Record shape (nullable fields are shown as null before a PR exists):
+
+```json
+{
+  "sessionId": "task-123456",
+  "projectPath": "D:/projects/example",
+  "repoRoot": "D:/projects/example",
+  "worktree": "D:/profile/pr-worktrees/task-123456",
+  "branch": "boxfox/fix-task-navigation-a1b2c3-d4e5f6",
+  "base": "main",
+  "number": 42,
+  "url": "https://github.com/owner/example/pull/42",
+  "title": "Fix task navigation",
+  "state": "open",
+  "draft": true,
+  "headSha": "0123456789abcdef0123456789abcdef01234567",
+  "lastReviewedSha": null,
+  "checks": [{"name": "unit", "status": "completed", "conclusion": "success"}],
+  "updatedAt": 1794268800.0
+}
+```
+
+`state` is `none | open | merged | closed`. Before any worktree is prepared, GET returns
+`{"state":"none","ghAvailable":true,"authenticated":true}` (capabilities reflect the local CLI).
+Refresh without a PR returns the pending record or `{"state":"none"}`. Check states and
+conclusions are lower case; a pending check has a null conclusion. `updatedAt` is Unix seconds.
+`lastReviewedSha` is reserved for Phase 3 and stays null until review is implemented.
+
+Errors use `{"code":"PR_CLOSED","error":"PR_CLOSED: The owner closed this PR. Choose reopen or newPr to continue."}`.
+HTTP 409 codes include `GH_MISSING`, `GH_NOT_AUTHENTICATED`, `NOT_A_GIT_REPO`, `NO_REMOTE`,
+`PUSH_REJECTED`, `NOTHING_TO_SHIP`, `PR_CLOSED`, `PROJECT_MISSING`, `WORKTREE_INVALID`,
+`GIT_MISSING`, and `GIT_FAILED`. `REQUEST_INVALID` is HTTP 400; `SESSION_NOT_FOUND` is 404;
+`GH_FAILED` and `PR_OUTPUT_LIMIT` are 502; `PR_TIMEOUT` is 504.
+
+Git and gh run as argument lists through bounded asyncio subprocesses, with prompts disabled,
+a 120-second command timeout (15 seconds for capability probes), and a combined 2 MiB output cap.
+No command output, arguments, tokens or environment are logged. Executables are resolved with
+`shutil.which`; `BOXFOX_GIT` and `BOXFOX_GH` can override them, including an explicit Python
+script for offline tests. Batch/shell launchers are rejected. The fake development harness
+always mirrors these three routes using in-memory records and `example.invalid` URLs; it
+never invokes git or gh for these routes. Fake state can be changed through
+`runtime.pr_service.records[sid]` in app integration tests and resets with the harness.

@@ -797,6 +797,7 @@ def create_app(runtime):
     # Model providers the harness calls directly (BACKEND-PLAN §2.4; `BOXFOX_MODEL_GATEWAY=direct`).
     routes_providers.register(app, runtime)
     routes_cli_agents.register(app, runtime)
+    from .routes_pull_requests import register as register_pr; register_pr(app, runtime)
     app.on_cleanup.append(close)
     return app
 
