@@ -55,8 +55,20 @@ async def branches(root):
     names = [name for name in refs.stdout.splitlines() if name]
     if current and current not in names:
         names.insert(0, current)  # An unborn branch has no ref yet.
+    # Fetched remote branches without a local branch yet ("origin/feature"); never fetches.
+    remote_refs = await _git(root, 'for-each-ref', '--sort=-committerdate', f'--count={BRANCH_LIMIT}',
+                             '--format=%(refname)', 'refs/remotes')
+    local = set(names)
+    remote = []
+    for ref in remote_refs.stdout.splitlines():
+        name = ref.removeprefix('refs/remotes/')
+        if not ref.startswith('refs/remotes/') or name.endswith('/HEAD') or '/' not in name:
+            continue
+        if name.split('/', 1)[1] not in local:
+            remote.append(name)
     return {'repo': True, 'current': current, 'dirtyFiles': dirty,
-            'branches': [{'name': name, 'current': name == current} for name in names]}
+            'branches': [{'name': name, 'current': name == current} for name in names]
+                        + [{'name': name, 'current': False, 'remote': True} for name in remote]}
 
 
 def _busy(runtime, pid):
@@ -109,7 +121,9 @@ def register(app, runtime):
                 valid = await _git(root, 'check-ref-format', '--branch', branch, check=False)
                 if valid.returncode:
                     return error('BRANCH_INVALID', 'That is not a valid branch name.', 400)
-                exists = any(b['name'] == branch for b in state['branches'])
+                match = next((b for b in state['branches'] if b['name'] == branch), None)
+                exists = match is not None
+                remote = bool(match and match.get('remote'))
                 if create and exists:
                     return error('BRANCH_EXISTS', 'A branch with that name already exists.', 409)
                 if not create and not exists:
@@ -121,7 +135,9 @@ def register(app, runtime):
                 if _busy(runtime, pid):
                     return error('PROJECT_BUSY', 'A task is working in this folder. Wait for it to finish.', 409)
                 # Plain git, as the owner would run it: their hooks and filters apply to their tree.
-                args = ('switch', '-c', branch) if create else ('switch', branch)
+                # A remote branch becomes a local branch that tracks it.
+                args = (('switch', '-c', branch) if create else ('switch', '--track', branch) if remote
+                        else ('switch', branch))
                 await git.run(root, *args, code='GIT_SWITCH_FAILED', message='Git could not switch branches.',
                               timeout=60)
                 return web.json_response(await branches(root))
@@ -130,5 +146,36 @@ def register(app, runtime):
         except PrError as exc:
             return error(exc.code, exc.message, exc.status)
 
+    async def task_worktree(request):
+        """Turn "New worktree" on or off for a task that already started; applies from its next turn."""
+        sid = request.match_info['sid']
+        try:
+            session = runtime.store.get(sid)
+        except KeyError:
+            return error('SESSION_NOT_FOUND', 'Session not found.', 404)
+        try:
+            body = await request.json()
+        except (ValueError, UnicodeError):
+            return error('REQUEST_INVALID', 'Body must be valid JSON.', 400)
+        try:
+            option = task_worktree_option(body)
+        except ApiError as exc:
+            return error(exc.code, exc.message, exc.status)
+        config = session.get('config') or {}
+        if binding_of(runtime, sid, config).get('mode') != 'host':
+            return error('WORKTREE_UNSUPPORTED', 'Worktrees need a task on this computer.', 409)
+        if config.get('prMode'):
+            return error('PR_MODE_ACTIVE', 'PR mode already works in its own worktree.', 409)
+        task = (getattr(runtime, 'tasks', None) or {}).get(sid)
+        if session.get('status') in ('running', 'awaiting_decision') or (task is not None and not task.done()):
+            return error('SESSION_BUSY', 'Wait for the task to finish its turn.', 409)
+        if option:
+            config['worktree'] = option
+        else:
+            config.pop('worktree', None)
+        runtime.store.update_config(sid, config)
+        return web.json_response({'worktree': option})
+
     app.router.add_get('/api/agent/machines/projects/{pid}/git/branches', list_branches)
     app.router.add_post('/api/agent/machines/projects/{pid}/git/switch', switch)
+    app.router.add_put('/api/agent/sessions/{sid}/worktree', task_worktree)

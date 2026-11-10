@@ -307,8 +307,16 @@ class PullRequestService(DescriptionMixin, ReviewMixin):
             valid = await git.run(repo, 'check-ref-format', '--branch', base, check=False)
             if valid.returncode:
                 raise PrError('REQUEST_INVALID', 'base is not a valid branch name.')
-            start = (await git.run(repo, 'rev-parse', '--verify', f'refs/heads/{base}^{{commit}}',
-                                   code='BASE_UNAVAILABLE', message='The base branch does not exist locally.')).stdout
+            local = await git.run(repo, 'rev-parse', '--verify', f'refs/heads/{base}^{{commit}}', check=False)
+            if local.returncode == 0:
+                start = local.stdout
+            else:
+                # A fetched remote branch ("origin/feature"): start there; the task's base is "feature",
+                # which is what the Changes tab and a later PR compare against.
+                start = (await git.run(repo, 'rev-parse', '--verify', f'refs/remotes/{base}^{{commit}}',
+                                       code='BASE_UNAVAILABLE', message='The base branch does not exist locally.')).stdout
+                if '/' in base:
+                    base = base.split('/', 1)[1]
             return await self._prepare(sid, project, repo, {'base': base}, start=start)
 
     async def fingerprint(self, record):

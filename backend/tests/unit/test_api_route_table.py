@@ -167,6 +167,7 @@ EXPECTED_ROUTES = [
     ('HEAD', '/api/agent/machines/projects/{pid}/git/branches'),
     ('GET', '/api/agent/machines/projects/{pid}/git/branches'),
     ('POST', '/api/agent/machines/projects/{pid}/git/switch'),
+    ('PUT', '/api/agent/sessions/{sid}/worktree'),
     # Model providers called directly (`api/routes_providers.py`, BACKEND-PLAN §2.4).
     ('HEAD', '/api/agent/providers'),
     ('GET', '/api/agent/providers'),

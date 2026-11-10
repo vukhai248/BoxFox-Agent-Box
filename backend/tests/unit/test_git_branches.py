@@ -244,3 +244,62 @@ def test_new_task_keeps_its_worktree_option(tmp_path):
         response = await client.post('/api/agent/sessions', json={'skills': [], 'worktree': {'enabled': 'yes'}}, headers=ADMIN)
         assert response.status == 400 and (await response.json())['code'] == 'REQUEST_INVALID'
     run_fake(tmp_path, scenario)
+
+
+def test_remote_branches_are_listed_and_switch_tracks_them(repo, tmp_path):
+    origin = tmp_path / 'origin.git'
+    git(tmp_path, 'init', '-q', '--bare', str(origin))
+    git(repo, 'remote', 'add', 'origin', str(origin))
+    git(repo, 'push', '-q', 'origin', 'main', 'feature')
+    git(repo, 'branch', '-q', '-D', 'feature')
+    git(repo, 'fetch', '-q', 'origin')
+    runtime = registry_runtime({'p': repo})
+    doc = call(runtime, 'GET', '/api/agent/machines/projects/p/git/branches')[1]
+    assert {'name': 'origin/feature', 'current': False, 'remote': True} in doc['branches']
+    assert not any(b['name'] == 'origin/main' for b in doc['branches'])  # main exists locally
+    status, doc = call(runtime, 'POST', '/api/agent/machines/projects/p/git/switch', {'branch': 'origin/feature'})
+    assert status == 200, doc
+    assert doc['current'] == 'feature'
+    assert git(repo, 'rev-parse', '--abbrev-ref', 'feature@{upstream}') == 'origin/feature'
+
+
+def test_task_worktree_from_a_remote_branch_keeps_the_short_base(tmp_path, repo):
+    origin = tmp_path / 'origin.git'
+    git(tmp_path, 'init', '-q', '--bare', str(origin))
+    git(repo, 'remote', 'add', 'origin', str(origin))
+    git(repo, 'push', '-q', 'origin', 'feature')
+    git(repo, 'branch', '-q', '-D', 'feature')
+    git(repo, 'fetch', '-q', 'origin')
+    service, _, db = service_for_repo(tmp_path, repo)
+    try:
+        record = asyncio.run(service.task_worktree('task-1', 'origin/feature'))
+        assert record['base'] == 'feature'
+        assert (Path(record['worktree']) / 'a.txt').read_text() == 'feature\n'
+    finally:
+        db.close()
+
+
+def test_worktree_can_be_turned_on_for_a_started_task(tmp_path):
+    from app_api_helpers import ADMIN, run_fake
+
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        config = runtime.store.get(sid)['config']
+        config['machineBinding'] = {'mode': 'host', 'projectId': None, 'workspace': str(tmp_path)}
+        runtime.store.update_config(sid, config)
+        url = f'/api/agent/sessions/{sid}/worktree'
+        response = await client.put(url, json={'enabled': True, 'base': 'main'}, headers=ADMIN)
+        assert response.status == 200, await response.text()
+        assert runtime.store.get(sid)['config']['worktree'] == {'enabled': True, 'base': 'main'}
+        response = await client.put(url, json={'enabled': False}, headers=ADMIN)
+        assert await response.json() == {'worktree': None}
+        assert 'worktree' not in runtime.store.get(sid)['config']
+        assert (await client.put(url, json={'enabled': 'yes'}, headers=ADMIN)).status == 400
+        config = runtime.store.get(sid)['config']
+        config['prMode'] = True
+        runtime.store.update_config(sid, config)
+        response = await client.put(url, json={'enabled': True}, headers=ADMIN)
+        assert response.status == 409 and (await response.json())['code'] == 'PR_MODE_ACTIVE'
+        response = await client.put('/api/agent/sessions/missing/worktree', json={'enabled': True}, headers=ADMIN)
+        assert response.status == 404
+    run_fake(tmp_path, scenario)
