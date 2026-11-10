@@ -207,3 +207,50 @@ def test_no_bound_project_keeps_project_required(tmp_path):
         assert error.value.code == 'CLI_AGENT_PROJECT_REQUIRED' and error.value.status == 409
     finally:
         runtime.store.close()
+
+
+@pytest.mark.parametrize('change', ['rebind', 'remove'])
+def test_project_change_during_discovery_revalidates_binding_before_start(tmp_path, change):
+    from agentbox.sandbox.machine_router import MachineRegistry
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import json,os,sys
+sys.stdin.read()
+print(json.dumps({'type':'result','subtype':'success','result':os.getcwd()}),flush=True)
+''')
+        registry = runtime.machine_registry = MachineRegistry(runtime.store)
+        project = registry.register(str(tmp_path))
+        config = runtime.store.get(sid)['config']
+        config['machineBinding'] = registry.new_binding({
+            'machineSelection': {'mode': 'host', 'projectId': project['id']}})
+        runtime.store.update_config(sid, config)
+        moved = tmp_path / 'moved'
+        moved.mkdir()
+        command = runner.scanner.command
+
+        async def discover(cli):
+            if change == 'rebind':
+                registry.rebind(project['id'], str(moved))
+            else:
+                registry.remove(project['id'])
+            return await command(cli)
+
+        runner.scanner.command = discover
+        try:
+            if change == 'remove':
+                with pytest.raises(CliAgentError) as error:
+                    await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}})
+                assert error.value.code == 'CLI_AGENT_PROJECT_REQUIRED'
+                assert runtime.store.events(sid) == []
+                assert not runtime.tasks
+            else:
+                await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}})
+                await runtime.tasks[sid]
+                session = runtime.store.get(sid)
+                assert session['status'] == 'completed'
+                assert session['messages'][-1] == {'role': 'assistant', 'content': str(moved.resolve())}
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

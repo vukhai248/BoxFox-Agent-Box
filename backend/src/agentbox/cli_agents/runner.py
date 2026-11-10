@@ -162,6 +162,8 @@ class CliRunner:
             if session['status'] in ('running', 'awaiting_decision'):
                 raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
             config = session['config']
+            # The project can be rebound or removed while CLI discovery awaits.
+            cwd = self._binding(sid, config)
             config['route'] = route
             state = config.setdefault('cliAgentState', {})
             if invocation:

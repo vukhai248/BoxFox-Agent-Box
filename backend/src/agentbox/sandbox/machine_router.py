@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -90,21 +91,64 @@ class MachineRegistry:
         except MachineError:
             return None
 
-    def register(self, path, name=None):
-        if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name)):
-            raise MachineError('PROJECT_NAME_INVALID', 'Tên dự án cần 1–120 ký tự, không có ký tự điều khiển.')
+    @staticmethod
+    def _project_path(path):
         candidate = Path(str(path or '')).expanduser()
         if not path or not candidate.is_absolute() or not candidate.is_dir():
             raise MachineError('PROJECT_PATH_INVALID', 'Cần đường dẫn tuyệt đối tới folder đang tồn tại.')
         candidate = candidate.resolve(strict=True)
         if candidate == Path(candidate.anchor):
             raise MachineError('PROJECT_ROOT_TOO_BROAD', 'Chọn folder dự án, không chọn toàn bộ ổ đĩa.')
+        return candidate
+
+    def register(self, path, name=None):
+        if name is not None and (not isinstance(name, str) or not name.strip() or len(name.strip()) > 120 or any(ord(char) < 32 for char in name)):
+            raise MachineError('PROJECT_NAME_INVALID', 'Tên dự án cần 1–120 ký tự, không có ký tự điều khiển.')
+        candidate = self._project_path(path)
         canonical = os.path.normcase(str(candidate))
-        project_id = hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:24]
+        existing = self.db.execute('SELECT id FROM web_machine_projects WHERE path=?', (canonical,)).fetchone()
+        if existing:
+            return self.project(existing['id'])
+        # IDs identify registrations, not paths: re-adding a deleted folder must not revive bindings.
+        project_id = uuid.uuid4().hex[:24]
         self.db.execute('INSERT OR IGNORE INTO web_machine_projects(id,path,name) VALUES(?,?,?)',
                         (project_id, canonical, name.strip() if name is not None else candidate.name))
         self.db.commit()
         return self.project(project_id)
+
+    def rebind(self, project_id, path):
+        self.project(project_id)
+        candidate = self._project_path(path)
+        canonical = os.path.normcase(str(candidate))
+        changed_sessions = []
+        try:
+            with self.db:
+                self.db.execute('UPDATE web_machine_projects SET path=?,name=? WHERE id=?',
+                                (canonical, candidate.name, project_id))
+                # Commit the row and every binding together; update_config() commits individually.
+                for sid, config in self.store.all_configs().items():
+                    binding = config.get('machineBinding') if isinstance(config, dict) else None
+                    if not isinstance(binding, dict) or binding.get('mode') != 'host' or binding.get('projectId') != project_id:
+                        continue
+                    binding['workspace'] = canonical
+                    binding['revision'] = binding.get('revision', 1) + 1
+                    self.db.execute('UPDATE sessions SET config=?,updated=? WHERE id=?',
+                                    (json.dumps(config, ensure_ascii=False), time.time(), sid))
+                    changed_sessions.append(sid)
+                self.db.execute('UPDATE web_machine_settings SET revision=revision+1 WHERE singleton=1')
+        except sqlite3.IntegrityError:
+            raise MachineError('PROJECT_EXISTS', 'Folder đã thuộc dự án khác.', 409) from None
+        for sid in changed_sessions:
+            self.store._notify('session', sid, 'config')
+        return {**self.project(project_id), 'exists': candidate.is_dir()}
+
+    def remove(self, project_id):
+        self.project(project_id)
+        with self.db:
+            self.db.execute('DELETE FROM web_machine_projects WHERE id=?', (project_id,))
+            self.db.execute('UPDATE web_machine_settings SET revision=revision+1, '
+                            'project_id=CASE WHEN project_id=? THEN NULL ELSE project_id END WHERE singleton=1',
+                            (project_id,))
 
     def update(self, values):
         current = self.state()
@@ -377,7 +421,7 @@ class SessionMachineExecutor:
         workspace = str(selected.get('path') or '')
         key = str(selected.get('id') or 'default')
         policy = self.policies.get(key)
-        if policy is None:
+        if policy is None or policy.workspace != workspace:
             policy = PermissionPolicy(workspace, profile_dir=self.profile_dir / 'host-permissions')
             self.policies[key] = policy
         return policy
@@ -392,7 +436,7 @@ class SessionMachineExecutor:
         """
         key = (str(project.get('id') or project.get('path') or ''), str(sid))
         policy = self.session_policies.get(key)
-        if policy is None:
+        if policy is None or policy.workspace != project['path']:
             policy = PermissionPolicy(str(project['path']),
                                       profile_dir=self.profile_dir / 'host-permissions' / sid)
             self.session_policies[key] = policy
@@ -457,6 +501,10 @@ class SessionMachineExecutor:
                                            artifacts_dir=self.profile_dir / 'host-artifacts' / project['id'] / sid,
                                            desktop=self.desktop, targets=self.targets, overlay=self.overlay)
         executor = self.hosts[sid]
+        # Rebinding preserves the ID. Refresh paths without losing running-process bookkeeping.
+        if executor.workspace != Path(project['path']):
+            executor.workspace = Path(project['path'])
+            executor.policy = self.session_policy(project, sid)
         # Người dùng có thể đổi chế độ quyền giữa hai lượt (thanh chat hoặc Settings → Machines):
         # đọc lại bốn tầng luật trước mỗi lời gọi tool để lượt sau không dùng bản cũ.
         executor.policy.reload()
@@ -578,6 +626,19 @@ def register_routes(app, runtime):
     app.router.add_get('/api/agent/machines/{op:configuration}', handler)
     app.router.add_put('/api/agent/machines/{op:configuration}', handler)
     app.router.add_post('/api/agent/machines/{op:projects|pick-folder}', handler)
+
+    async def project_change(request):
+        try:
+            project_id = request.match_info['pid']
+            if request.method == 'DELETE':
+                registry.remove(project_id)
+                return web.json_response({'ok': True})
+            values = await request.json()
+            return web.json_response(registry.rebind(project_id, values.get('path')))
+        except MachineError as exc:
+            return web.json_response({'error': f'{exc.code}: {exc}', 'code': exc.code}, status=exc.status)
+    app.router.add_patch('/api/agent/machines/projects/{pid}', project_change)
+    app.router.add_delete('/api/agent/machines/projects/{pid}', project_change)
 
     async def workspace(request):
         try:

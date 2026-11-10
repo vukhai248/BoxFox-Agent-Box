@@ -56,6 +56,8 @@ EXPECTED_ROUTES = [
     ('GET', '/api/agent/machines/{op}'),
     ('PUT', '/api/agent/machines/{op}'),
     ('POST', '/api/agent/machines/{op}'),
+    ('PATCH', '/api/agent/machines/projects/{pid}'),
+    ('DELETE', '/api/agent/machines/projects/{pid}'),
     ('HEAD', '/api/agent/machines/projects/{pid}/{op}'),
     ('GET', '/api/agent/machines/projects/{pid}/{op}'),
     ('POST', '/api/agent/machines/projects/{pid}/{op}'),
