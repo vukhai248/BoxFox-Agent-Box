@@ -101,7 +101,11 @@ class CliRunner:
         if policy is not None:
             policy.reload()
         mode = policy.mode_value() if policy is not None else 'ask'
-        return mode if mode in ('ask', 'auto', 'advance', 'full-machine') else 'ask'
+        mode = mode if mode in ('ask', 'auto', 'advance', 'full-machine') else 'ask'
+        ceiling = self.runtime.store.get(sid)['config'].get('delegation', {}).get('permissionMode')
+        if ceiling is not None and ceiling != 'full-machine' and mode != ceiling:
+            return 'ask'
+        return mode
 
     async def submit(self, sid, body, *, _pr_auto_fix=False):
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -162,18 +166,22 @@ class CliRunner:
             if (state.get('sessionPrModes') or {}).get(route['cli'], False) != bool(config.get('prMode')):
                 resume = None
             try:
+                pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
                                               effort=route.get('effort'), effort_supported=effort_supported,
-                                              pr_mode=bool(config.get('prMode')))
+                                              pr_mode=pr_mode)
                 turn_prompt = prompt
-                if config.get('prMode'):
+                from ..delegation.mcp_bridge import supports_mcp
+                if supports_mcp(route['cli'], version):
+                    turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool.'
+                if pr_mode:
                     from ..pull_requests.descriptions import NOTICE
                     turn_prompt += '\n\n' + NOTICE
                 if adapter.prompt_in_argv:
                     # Attach flag-shaped prompt text as the value of agy's -p option.
                     args += [f'-p={turn_prompt}']
                 env = dict(os.environ)
-                env.update(adapter.env(mode, pr_mode=bool(config.get('prMode'))))
+                env.update(adapter.env(mode, pr_mode=pr_mode))
             except ValueError:
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             config['route'] = route
@@ -189,7 +197,7 @@ class CliRunner:
                                                       'cli': route['cli'], 'permissionMode': mode})
             task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn,
                                                 {**config, '_prAutoFixTurn': _pr_auto_fix,
-                                                 '_cliTurnPrompt': turn_prompt}))
+                                                 '_cliTurnPrompt': turn_prompt, '_cliVersion': version}))
             self.tasks[sid] = task
             self.runtime.tasks[sid] = task
 
@@ -204,6 +212,13 @@ class CliRunner:
             return {'sessionId': sid, 'status': 'running'}
 
     async def _run(self, sid, prompt, args, env, cwd, adapter, turn, config):
+        delegated = config.get('delegation') or {}
+        if delegated.get('noShip'):
+            shared = delegated.get('worktree')
+            if shared:
+                cwd = str(Path(shared).resolve())
+                env = {**env, 'BOXFOX_PR_WORKTREE': cwd}
+            return await self._run_in_workspace(sid, prompt, args, env, cwd, adapter, turn, config)
         if not config.get('prMode', False):
             return await self._run_in_workspace(sid, prompt, args, env, cwd, adapter, turn, config)
         from ..api.routes_pull_requests import service_for
@@ -262,8 +277,23 @@ class CliRunner:
         readers = []
         size = 0
         store = self.runtime.store
+        bridge = binding = None
 
         def emit(kind, data):
+            if kind in ('child', 'child_event'):
+                from ..delegation.service import service_for
+                data = dict(data)
+                data['sessionId'] = f"{sid}:{turn}:{data['sessionId']}"
+                if kind == 'child':
+                    route = config['route']
+                    data['parentId'] = sid
+                    data['depth'] = (config.get('delegation') or {}).get('depth', 0) + 1
+                    data['source'] = 'cli-internal'
+                    data['agent'] = {**route, **(data.get('agent') or {}), 'kind': 'cli'}
+                    data['agent']['modelId'] = data['agent'].get('modelId') or route.get('modelId', '')
+                    data['agent']['label'] = data['agent'].get('label') or route['cli'].title()
+                service_for(self.runtime).ingest_internal(sid, {'kind': kind, 'data': data})
+                return
             store.emit(sid, kind, data)
 
         def remember_session():
@@ -304,18 +334,27 @@ class CliRunner:
                     raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI returned invalid JSON stream data.') from None
 
         async def execute():
-            nonlocal process, readers
+            nonlocal process, readers, bridge, binding
+            from ..delegation.mcp_bridge import TurnBridge, cli_config, supports_mcp
+            launch_args, launch_env = args, env
+            if supports_mcp(config['route']['cli'], config.get('_cliVersion')):
+                from ..delegation.service import service_for
+                bridge = TurnBridge(service_for(self.runtime))
+                binding = await bridge.bind(sid)
+                launch_args, launch_env = cli_config(config['route']['cli'], args, env, binding,
+                                                     version=config.get('_cliVersion'),
+                                                     timeout=min(self.timeout, config.get('deadlineSeconds', self.timeout)))
             options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
             # Shells export PWD; Node-based CLIs (OpenCode) trust it over the real cwd, so
             # an inherited value would run the agent in the harness's folder instead.
-            child_env = {**(os.environ if env is None else env), 'PWD': cwd}
+            child_env = {**(os.environ if launch_env is None else launch_env), 'PWD': cwd}
             child_env.pop('OLDPWD', None)
             child_env.pop('INIT_CWD', None)
             for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'):
                 child_env.pop(key, None)
             # Shield spawn so cancellation never loses a process created by the OS.
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *args, cwd=cwd, env=child_env, stdin=asyncio.subprocess.PIPE,
+                *launch_args, cwd=cwd, env=child_env, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                 limit=self.line_limit + 1, **options))
             try:
@@ -345,6 +384,9 @@ class CliRunner:
                 adapter.completed = True
             if not adapter.completed:
                 raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI stream ended without a completed turn.')
+            delegation = getattr(self.runtime, 'delegation_service', None)
+            if delegation is not None:
+                await delegation.wait_children(sid)
 
         try:
             timeout = min(self.timeout, config.get('deadlineSeconds', self.timeout))
@@ -369,6 +411,13 @@ class CliRunner:
             if readers:
                 await asyncio.gather(*readers, return_exceptions=True)
             self.processes.pop(sid, None)
+            if bridge is not None and binding is not None:
+                await bridge.revoke(binding)
+            delegation = getattr(self.runtime, 'delegation_service', None)
+            if delegation is not None and status != 'completed':
+                await delegation.stop_children(sid)
+            if bridge is not None:
+                await bridge.close()
             remember_session()
             messages = store.get(sid)['messages']
             if adapter.text:
@@ -387,6 +436,9 @@ class CliRunner:
         return status
 
     async def stop(self, sid):
+        delegation = getattr(self.runtime, 'delegation_service', None)
+        if delegation is not None:
+            await delegation.stop_children(sid)
         task = self.tasks.get(sid)
         if task is None:
             return False

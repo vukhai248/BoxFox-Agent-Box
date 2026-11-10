@@ -262,3 +262,68 @@ def test_agy_result_only_reply_and_done_only_tool():
     assert a.feed({'event': 'result', 'result': {'conversation_id': 'result-native',
                    'status': 'SUCCESS', 'response': 'Hello'}}) == [('assistant_delta', {'text': 'Hello'})]
     assert a.completed and a.session_id == 'result-native' and a.step_text == 'Hello'
+
+
+
+def test_claude_task_trace_keeps_child_log_out_of_parent_transcript():
+    from pathlib import Path
+
+    recorded = json.loads((Path(__file__).parents[1] / 'fixtures' / 'cli_agents' / 'claude_subagents.json').read_text(encoding='utf-8'))
+    adapter = get_adapter('claude')
+    events = [output for event in recorded for output in adapter.feed(event)]
+    children = [data for kind, data in events if kind == 'child']
+    assert [child['status'] for child in children] == ['started', 'running', 'completed']
+    assert children[0] == {
+        'sessionId': 'task-explore', 'status': 'started', 'role': 'Explore',
+        'goal': 'Inspect the parser', 'source': 'cli-internal',
+        'agent': {'kind': 'cli', 'cli': 'claude', 'modelId': 'claude-sonnet', 'label': 'Claude'},
+    }
+    log = [data for kind, data in events if kind == 'child_event']
+    assert log == [
+        {'sessionId': 'task-explore', 'type': 'assistant_delta', 'data': {'text': 'Found the parser.'}},
+        {'sessionId': 'task-explore', 'type': 'tool_start', 'data': {'id': 'read-1', 'name': 'Read', 'args': {'file_path': 'parser.py'}}},
+        {'sessionId': 'task-explore', 'type': 'tool_end', 'data': {'id': 'read-1', 'name': 'Read', 'result': 'def parse(): ...'}},
+    ]
+    assert adapter.text == 'I will update parse.'
+    assert adapter.session_id == 'native-parent'
+    assert children[-1]['stepsUsed'] == 1
+    assert [(kind, data['text']) for kind, data in events if kind == 'assistant_delta'] == [('assistant_delta', 'I will update parse.')]
+    assert not [data for kind, data in events if kind == 'tool_start' and data['id'] == 'read-1']
+    assert adapter.feed(recorded[1]) == []
+    assert adapter.feed(recorded[6]) == []
+
+
+def test_claude_agent_failure_has_one_terminal_child_event():
+    adapter = get_adapter('claude')
+    start = {'type': 'assistant', 'message': {'content': [
+        {'type': 'tool_use', 'id': 'agent-failed', 'name': 'Agent', 'input': {'subagent_type': 'Plan', 'description': 'Check changes', 'model': 'haiku'}}]}}
+    events = adapter.feed(start)
+    child = next(data for kind, data in events if kind == 'child')
+    assert child['agent']['modelId'] == 'haiku'
+    result = {'type': 'user', 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': 'agent-failed', 'is_error': True, 'content': 'failed'}]}}
+    ended = adapter.feed(result)
+    assert [data['status'] for kind, data in ended if kind == 'child'] == ['failed']
+    assert not adapter.failed
+    assert adapter.feed(result) == []
+
+
+def test_claude_parallel_children_use_separate_stream_deduplication():
+    adapter = get_adapter('claude')
+    for tool_id in ('a', 'b'):
+        adapter.feed({'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'id': tool_id, 'name': 'Task', 'input': {'description': tool_id}}]}})
+    for tool_id in ('a', 'b'):
+        events = adapter.feed({'type': 'assistant', 'parent_tool_use_id': tool_id,
+                              'message': {'id': 'same-message-id', 'content': [{'type': 'text', 'text': 'Repeated'}]}})
+        assert [data for kind, data in events if kind == 'child_event'] == [
+            {'sessionId': tool_id, 'type': 'assistant_delta', 'data': {'text': 'Repeated'}}]
+    assert adapter.text == ''
+    assert adapter.feed({'type': 'assistant', 'parent_tool_use_id': 'unknown',
+                         'message': {'content': [{'type': 'text', 'text': 'Hidden'}]}}) == []
+
+
+@pytest.mark.skip(reason='TODO(sample): no recorded Codex/OpenCode/agy internal-subagent trace is available; production compatibility unverified.')
+@pytest.mark.parametrize('cli', ['codex', 'opencode', 'agy'])
+def test_cli_internal_subagent_trace_requires_recorded_sample(cli):
+    pass

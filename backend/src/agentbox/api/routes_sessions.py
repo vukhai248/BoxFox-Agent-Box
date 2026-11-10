@@ -12,6 +12,7 @@ from ..agent_core import execution_kernel, usage_surface
 from . import app_surface
 from .route_context import ApiError, _action_error
 from .routes_cli_agents import runner_for
+from ..delegation.service import service_for as delegation_for
 from ..cli_agents.runner import cli_route, validate_route
 
 
@@ -126,6 +127,8 @@ def build(ctx):
         # Check before submitting: `runtime.submit` would raise the same KeyError and the user
         # would get `INTERNAL_ERROR` for what is really a stale session id.
         current = known_session(sid)
+        if current['config'].get('readOnly'):
+            raise ApiError('SESSION_READ_ONLY', 'This session is read-only.', 409)
         if cli_route(body, current['config']) is not None:
             result = await runner_for(runtime).submit(sid, body)
             return web.json_response(result, status=202 if result['status'] == 'running' else 200)
@@ -143,6 +146,7 @@ def build(ctx):
     async def stop(request):
         sid = request.match_info['sid']
         known_session(sid)
+        await delegation_for(runtime).stop_children(sid)
         if not await runner_for(runtime).stop(sid):
             await runtime.stop(sid)
         return web.json_response({'status': known_session(sid)['status']})
@@ -171,7 +175,10 @@ def build(ctx):
             # nên nó làm bản ghim lệch ngay trước bước kiểm. Lượt chạy còn sống đã có cổng yên tĩnh
             # trả `DELETE_NOT_QUIESCENT` (trung thực, chủ dừng tay rồi xoá), và run chưa kết thúc thì
             # `run_closer` đóng trong chính giao dịch xoá.
+            delegation = delegation_for(runtime)
+            children_history = delegation.history_snapshot(sid)
             result = surface().deletion_confirm(runtime, sid, body)
+            delegation.restore_history(children_history)
         except Exception as exc:
             return surface_error(exc)
         hub.session_changed(sid)
@@ -249,6 +256,7 @@ def build(ctx):
             body = {}
         if isinstance(body, dict) and body.get('confirm') is True and body.get('operationId'):
             return await session_deletion_confirm(request)
+        await delegation_for(runtime).stop_children(sid)
         if sid in runtime.tasks:
             try:
                 if not await runner_for(runtime).stop(sid):

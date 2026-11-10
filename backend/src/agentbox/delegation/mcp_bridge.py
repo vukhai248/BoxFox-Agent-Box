@@ -1,0 +1,124 @@
+"""Ephemeral loopback transport for per-turn, parent-bound stdio MCP tools."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import inspect
+import json
+from pathlib import Path
+import re
+import secrets
+import sys
+
+from aiohttp import web
+
+
+@dataclass(frozen=True)
+class Binding:
+    endpoint: str
+    token: str = field(repr=False)
+
+
+def supports_mcp(cli, version=None):
+    if cli in ('claude', 'codex'):
+        return True
+    return cli == 'opencode' and bool(re.search(r'(?:^|\s)v?1\.', version or ''))
+
+
+def cli_config(cli, args, env, binding, *, version=None, timeout=None):
+    """Add a turn-only server config. No tokens or provider keys enter argv."""
+    # A waiting delegate_task lasts as long as the child; CLIs cut MCP calls much sooner by default.
+    timeout = max(60, int(timeout or 3600))
+    args, env = list(args), dict(env)
+    if not supports_mcp(cli, version):
+        return args, env
+    command = sys.executable
+    server_args = [str(Path(__file__).with_name('mcp_server.py')), binding.endpoint]
+    env['BOXFOX_DELEGATION_TOKEN'] = binding.token
+    if cli == 'claude':
+        config = {'mcpServers': {'boxfox': {'command': command, 'args': server_args}}}
+        args += ['--mcp-config', json.dumps(config)]
+        # Headless plan/acceptEdits modes deny MCP tools that are not allowed up front.
+        args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in ('delegate_task', 'list_agents', 'child_status'))]
+        env['MCP_TOOL_TIMEOUT'] = str(timeout * 1000)
+    elif cli == 'codex':
+        for key, value in {'command': command, 'args': server_args,
+                           'env_vars': ['BOXFOX_DELEGATION_TOKEN'], 'tool_timeout_sec': timeout}.items():
+            args += ['-c', 'mcp_servers.boxfox.' + key + '=' + json.dumps(value)]
+    elif cli == 'opencode':
+        config = json.loads(env.get('OPENCODE_CONFIG_CONTENT', '{}'))
+        config.setdefault('mcp', {})['boxfox'] = {'type': 'local', 'command': [command, *server_args],
+                                                'enabled': True}
+        # The adapter denies unspecified tools. Permit only these scoped tools.
+        for agent in config.get('agent', {}).values():
+            if isinstance(agent, dict):
+                agent.setdefault('permission', {})['boxfox_*'] = 'allow'
+        env['OPENCODE_CONFIG_CONTENT'] = json.dumps(config)
+        if 'OPENCODE_PERMISSION' in env:
+            permission = json.loads(env['OPENCODE_PERMISSION'])
+            permission['boxfox_*'] = 'allow'
+            env['OPENCODE_PERMISSION'] = json.dumps(permission)
+    return args, env
+
+
+class TurnBridge:
+    def __init__(self, service):
+        self.service = service
+        self.bindings = {}
+        self.runner = None
+        self.endpoint = None
+
+    async def bind(self, sid):
+        if self.runner is None:
+            app = web.Application(client_max_size=1024 * 1024)
+            app.router.add_post('/mcp', self._call)
+            self.runner = web.AppRunner(app, access_log=None)
+            await self.runner.setup()
+            site = web.TCPSite(self.runner, '127.0.0.1', 0)
+            await site.start()
+            port = self.runner.addresses[0][1]
+            self.endpoint = f'http://127.0.0.1:{port}/mcp'
+        token = secrets.token_urlsafe(32)
+        self.bindings[token] = sid
+        return Binding(self.endpoint, token)
+
+    async def revoke(self, binding):
+        self.bindings.pop(binding.token, None)
+
+    async def _call(self, request):
+        auth = request.headers.get('Authorization', '')
+        token = auth[7:] if auth.startswith('Bearer ') else ''
+        sid = self.bindings.get(token)
+        if sid is None:
+            return web.json_response({'error': 'Delegation access expired.'}, status=403)
+        if request.headers.get('Origin'):
+            return web.json_response({'error': 'Browser delegation is unavailable.'}, status=403)
+        try:
+            value = await request.json()
+            if (not isinstance(value, dict) or set(value) != {'name', 'arguments'}
+                    or not isinstance(value['arguments'], dict)):
+                raise ValueError()
+            name, arguments = value['name'], value['arguments']
+            if name == 'delegate_task':
+                result = await self.service.delegate(sid, arguments)
+            elif name == 'list_agents' and not arguments:
+                result = await self.service.list_agents()
+            elif name == 'child_status' and set(arguments) == {'childId'} and isinstance(arguments['childId'], str):
+                result = self.service.child_status(sid, arguments['childId'])
+                if inspect.isawaitable(result):
+                    result = await result
+            else:
+                raise ValueError()
+            return web.json_response(result)
+        except Exception as exc:
+            # Only structured service errors have safe, user-facing messages.
+            from .service import DelegateError
+            if isinstance(exc, DelegateError):
+                return web.json_response({'code': exc.code, 'error': exc.message}, status=exc.status)
+            return web.json_response({'error': 'Invalid delegation request.'}, status=400)
+
+    async def close(self):
+        self.bindings.clear()
+        if self.runner is not None:
+            await self.runner.cleanup()
+            self.runner = None
+            self.endpoint = None

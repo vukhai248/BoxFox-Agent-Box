@@ -47,6 +47,42 @@ class Adapter:
         self._tools: dict[str, str] = {}
         self._ended: set[str] = set()
         self._usage_parts: set[str] = set()
+        self._internal: dict[str, Adapter] = {}
+        self._internal_native: dict[str, str] = {}
+        self._internal_done: set[str] = set()
+        self._subagent_steps: dict[str, list[str]] = {}
+
+    def _internal_start(self, cid, role, goal, cli, native=None):
+        if not isinstance(cid, str) or not cid:
+            return []
+        if isinstance(native, str) and native:
+            self._internal_native[native] = cid
+        if cid in self._internal:
+            return []
+        self._internal[cid] = type(self)()
+        return [('child', {'sessionId': cid, 'role': role if isinstance(role, str) else 'helper',
+                           'goal': goal if isinstance(goal, str) else '', 'status': 'started',
+                           'source': 'cli-internal', 'agent': {'kind': 'cli', 'cli': cli,
+                           'modelId': '', 'label': 'OpenCode' if cli == 'opencode' else 'Antigravity'}})]
+
+    def _internal_log(self, cid, event):
+        return [('child_event', {'sessionId': cid, 'type': kind, 'data': data})
+                for kind, data in self._internal[cid].feed(event)]
+
+    def _internal_end(self, cid, failed=False, result=None):
+        if cid not in self._internal or cid in self._internal_done:
+            return []
+        self._internal_done.add(cid)
+        child = self._internal[cid]
+        events = []
+        if isinstance(result, str) and result and not child.text:
+            events.append(('child_event', {'sessionId': cid, 'type': 'assistant',
+                                           'data': {'text': result, 'final': True}}))
+        events.append(('child', {'sessionId': cid, 'status': 'failed' if failed else 'completed',
+                                 'source': 'cli-internal', 'stepsUsed': len(child._tools),
+                                 **({'outputTokens': child.usage['completion_tokens']} if child.usage else {}),
+                                 **({'reason': 'CLI helper failed.'} if failed else {})}))
+        return events
 
     def env(self, mode: str = 'ask', *, pr_mode=False) -> dict[str, str]:
         self._mode(mode)
@@ -130,6 +166,57 @@ class ClaudeAdapter(Adapter):
         self._message = 'message-0'
         self._serial = 0
         self._blocks: dict[int, dict] = {}
+        self._model_id = ''
+        self._children: dict[str, ClaudeAdapter] = {}
+        self._child_meta: dict[str, dict] = {}
+
+    def _child_start(self, tool_id: str, raw: Any) -> list[Event]:
+        if not tool_id or tool_id in self._children:
+            return []
+        args = _obj(raw)
+        child = ClaudeAdapter()
+        model = args.get('model') or self._model_id
+        child._model_id = model if isinstance(model, str) else self._model_id
+        self._children[tool_id] = child
+        self._child_meta[tool_id] = {
+            'sessionId': tool_id, 'status': 'started',
+            'role': args.get('subagent_type') if isinstance(args.get('subagent_type'), str) else 'Agent',
+            'goal': args.get('description') if isinstance(args.get('description'), str) else '',
+            'source': 'cli-internal',
+            'agent': {'kind': 'cli', 'cli': 'claude', 'modelId': child._model_id, 'label': 'Claude'},
+        }
+        return [('child', dict(self._child_meta[tool_id]))]
+
+    def _child_log(self, tool_id: str, event: dict) -> list[Event]:
+        child = self._children.get(tool_id)
+        if child is None:
+            # Unknown nested messages must never leak into the main transcript.
+            return []
+        nested = dict(event)
+        nested.pop('parent_tool_use_id', None)
+        outputs = child.feed(nested)
+        events: list[Event] = []
+        meta = self._child_meta[tool_id]
+        if outputs and meta['status'] == 'started':
+            meta['status'] = 'running'
+            events.append(('child', dict(meta)))
+        events += [('child_event', {'sessionId': tool_id, 'type': kind, 'data': data})
+                   for kind, data in outputs]
+        return events
+
+    def _child_end(self, tool_id: str, *, failed: bool) -> list[Event]:
+        child = self._children.get(tool_id)
+        if child is None:
+            return []
+        meta = self._child_meta[tool_id]
+        if meta['status'] in ('completed', 'failed'):
+            return []
+        meta.update(status='failed' if failed or child.failed else 'completed',
+                    stepsUsed=len(child._ended),
+                    outputTokens=_count(_obj(child.usage).get('completion_tokens')))
+        if meta['status'] == 'failed':
+            meta['reason'] = 'CLI sub-agent reported an error.'
+        return [('child', dict(meta))]
 
     def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
         self._mode(mode)
@@ -148,9 +235,11 @@ class ClaudeAdapter(Adapter):
     def feed(self, event: dict) -> list[Event]:
         kind = event.get('type')
         if event.get('parent_tool_use_id'):
-            return []
+            return self._child_log(event['parent_tool_use_id'], event)
         if kind == 'system' and event.get('subtype') == 'init':
             self._session(event.get('session_id'))
+            if isinstance(event.get('model'), str):
+                self._model_id = event['model']
         elif kind == 'stream_event':
             raw = _obj(event.get('event'))
             sub = raw.get('type')
@@ -179,7 +268,10 @@ class ClaudeAdapter(Adapter):
                 if kind == 'assistant' and block_type in ('text', 'thinking'):
                     events += self._text(f'{message_id}:{index}', block.get('text', block.get('thinking')), thought=block_type == 'thinking')
                 elif kind == 'assistant' and block_type == 'tool_use':
-                    events += self._tool(block.get('id', ''), block.get('name', 'tool'), block.get('input', {}))
+                    tool_id = block.get('id', '')
+                    events += self._tool(tool_id, block.get('name', 'tool'), block.get('input', {}))
+                    if block.get('name') in ('Task', 'Agent'):
+                        events += self._child_start(tool_id, block.get('input'))
                 elif kind == 'user' and block_type == 'tool_result':
                     tool_id = block.get('tool_use_id', '')
                     result = block.get('content')
@@ -188,6 +280,7 @@ class ClaudeAdapter(Adapter):
                     if type(code) is int:
                         result = {'output': result, 'exit_code': code}
                     events += self._tool(tool_id, self._tools.get(tool_id, 'tool'), {}, result, ended=True)
+                    events += self._child_end(tool_id, failed=bool(block.get('is_error')))
             return events
         elif kind == 'result':
             self._session(event.get('session_id'))
@@ -284,6 +377,31 @@ class AgyAdapter(Adapter):
 
     def feed(self, event: dict) -> list[Event]:
         kind = event.get('event')
+        payload = _obj(event.get('step_update')) if kind == 'step_update' else _obj(event.get('result'))
+        native = payload.get('conversation_id') or event.get('conversation_id')
+        cid = self._internal_native.get(native) if isinstance(native, str) else None
+        if cid:
+            return self._internal_log(cid, event)
+        if kind == 'step_update':
+            info = _obj(payload.get('subagent_info'))
+            entries = info.get('subagents')
+            key = str(payload.get('step_index'))
+            if isinstance(entries, list):
+                events = []
+                ids = self._subagent_steps.setdefault(key, [])
+                for entry in entries:
+                    if not isinstance(entry, dict) or not isinstance(entry.get('conversation_id'), str):
+                        continue
+                    cid = entry['conversation_id']
+                    events += self._internal_start(cid, entry.get('type_name'), entry.get('role'), 'agy', cid)
+                    if cid not in ids:
+                        ids.append(cid)
+                if payload.get('state') == 'DONE':
+                    for cid in ids:
+                        events += self._internal_end(cid)
+                return events
+            if key in self._subagent_steps and payload.get('state') == 'DONE':
+                return [event for cid in self._subagent_steps[key] for event in self._internal_end(cid)]
         if kind == 'init':
             self._session(event.get('conversation_id'))
         elif kind == 'step_update':
@@ -364,7 +482,11 @@ class OpenCodeAdapter(Adapter):
         return args
 
     def feed(self, event: dict) -> list[Event]:
-        self._session(event.get('sessionID'))
+        native = event.get('sessionID')
+        cid = self._internal_native.get(native) if isinstance(native, str) else None
+        if cid:
+            return self._internal_log(cid, event)
+        self._session(native)
         kind = event.get('type')
         part = _obj(event.get('part'))
         if kind == 'error':
@@ -377,7 +499,17 @@ class OpenCodeAdapter(Adapter):
             code = _obj(state.get('metadata')).get('exit')
             if type(code) is int:
                 result = {'output': result, 'exit_code': code}
-            return self._tool(str(part.get('callID') or part.get('id') or ''), part.get('tool', 'tool'), state.get('input', {}), result, ended=state.get('status') in ('completed', 'error'))
+            tool_id = str(part.get('callID') or part.get('id') or '')
+            ended = state.get('status') in ('completed', 'error')
+            events = self._tool(tool_id, part.get('tool', 'tool'), state.get('input', {}), result, ended=ended)
+            if part.get('tool') in ('task', 'subagent'):
+                args, metadata = _obj(state.get('input')), _obj(state.get('metadata'))
+                events += self._internal_start(tool_id, args.get('subagent_type', args.get('agent')),
+                                                args.get('description', args.get('prompt')), 'opencode',
+                                                metadata.get('sessionId') or metadata.get('sessionID'))
+                if ended:
+                    events += self._internal_end(tool_id, state.get('status') == 'error', state.get('output'))
+            return events
         if kind == 'step_finish':
             if part.get('reason') in ('stop', 'end_turn'):
                 self.completed = not self.failed

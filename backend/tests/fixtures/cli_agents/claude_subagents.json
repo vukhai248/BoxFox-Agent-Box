@@ -1,0 +1,106 @@
+[
+  {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "native-parent",
+    "model": "claude-sonnet"
+  },
+  {
+    "type": "assistant",
+    "message": {
+      "id": "main-1",
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "task-explore",
+          "name": "Task",
+          "input": {
+            "subagent_type": "Explore",
+            "description": "Inspect the parser",
+            "prompt": "Find the event handler"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "stream_event",
+    "parent_tool_use_id": "task-explore",
+    "event": {
+      "type": "message_start",
+      "message": {
+        "id": "child-1"
+      }
+    }
+  },
+  {
+    "type": "stream_event",
+    "parent_tool_use_id": "task-explore",
+    "event": {
+      "type": "content_block_delta",
+      "index": 0,
+      "delta": {
+        "type": "text_delta",
+        "text": "Found the parser."
+      }
+    }
+  },
+  {
+    "type": "assistant",
+    "parent_tool_use_id": "task-explore",
+    "message": {
+      "id": "child-1",
+      "content": [
+        {
+          "type": "text",
+          "text": "Found the parser."
+        },
+        {
+          "type": "tool_use",
+          "id": "read-1",
+          "name": "Read",
+          "input": {
+            "file_path": "parser.py"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "type": "user",
+    "parent_tool_use_id": "task-explore",
+    "message": {
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "read-1",
+          "content": "def parse(): ..."
+        }
+      ]
+    }
+  },
+  {
+    "type": "user",
+    "message": {
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "task-explore",
+          "content": "The event handler is parse."
+        }
+      ]
+    }
+  },
+  {
+    "type": "assistant",
+    "message": {
+      "id": "main-2",
+      "content": [
+        {
+          "type": "text",
+          "text": "I will update parse."
+        }
+      ]
+    }
+  }
+]

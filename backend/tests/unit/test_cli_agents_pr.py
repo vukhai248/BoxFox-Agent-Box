@@ -18,6 +18,7 @@ from pathlib import Path
 prompt = sys.stdin.read()
 turn_prompt = prompt
 prompt = prompt.split('\\n\\nBoxFox PR mode:')[0]
+prompt = prompt.split('\\n\\nTo hand work to another agent,')[0]
 if prompt.startswith(('edit', 'fail')):
     Path('task.txt').write_text(prompt, encoding='utf-8')
 if prompt.startswith('fail'):

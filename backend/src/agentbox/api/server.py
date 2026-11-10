@@ -681,6 +681,9 @@ def create_app(runtime):
     plan_routes = routes_plans.build(ctx)
 
     async def close(app):
+        delegation = getattr(runtime, 'delegation_service', None)
+        if delegation is not None:
+            await delegation.close()
         await routes_cli_agents.runner_for(runtime).close()
         watchdog = getattr(runtime, 'watchdog', None)
         if watchdog is not None:
@@ -798,6 +801,8 @@ def create_app(runtime):
     routes_providers.register(app, runtime)
     routes_cli_agents.register(app, runtime)
     from .routes_pull_requests import register as register_pr; register_pr(app, runtime)
+    from .routes_delegation import register as register_delegation
+    register_delegation(app, runtime)
     app.on_cleanup.append(close)
     return app
 
