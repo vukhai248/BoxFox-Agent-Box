@@ -46,6 +46,7 @@ class Adapter:
         self._parts: dict[str, str] = {}
         self._tools: dict[str, str] = {}
         self._ended: set[str] = set()
+        self._todo_ids: set[str] = set()
         self._usage_parts: set[str] = set()
         self._internal: dict[str, Adapter] = {}
         self._internal_native: dict[str, str] = {}
@@ -136,6 +137,28 @@ class Adapter:
             self._ended.add(tool_id)
             events.append(('tool_end', {'id': tool_id, 'name': self._tools[tool_id], 'result': result}))
         return events
+
+    def _todo(self, items: Any) -> list[Event]:
+        """The agent's own checklist, latest state; the client replaces the previous one."""
+        if not isinstance(items, list):
+            return []
+        clean = []
+        for item in items[:100]:
+            if not isinstance(item, dict):
+                continue
+            text = item.get('content', item.get('text'))
+            if not isinstance(text, str) or not text.strip():
+                continue
+            status = item.get('status')
+            if status not in ('pending', 'in_progress', 'completed', 'cancelled'):
+                status = 'completed' if item.get('completed') is True else 'pending'
+            clean.append({'text': text.strip()[:300], 'status': status})
+        # A list with only done/not-done flags (Codex): the first open item is the one in progress.
+        if clean and not any(i['status'] == 'in_progress' for i in clean) and any(i['status'] == 'completed' for i in clean):
+            first = next((i for i in clean if i['status'] == 'pending'), None)
+            if first:
+                first['status'] = 'in_progress'
+        return [('todo', {'items': clean})] if clean else []
 
     def _usage(self, raw: Any, *, add: bool = False, key: str = '') -> list[Event]:
         if not isinstance(raw, dict) or not raw:
@@ -271,6 +294,12 @@ class ClaudeAdapter(Adapter):
                 block_type = block.get('type')
                 if kind == 'assistant' and block_type in ('text', 'thinking'):
                     events += self._text(f'{message_id}:{index}', block.get('text', block.get('thinking')), thought=block_type == 'thinking')
+                elif kind == 'assistant' and block_type == 'tool_use' and block.get('name') == 'TodoWrite':
+                    # The checklist is shown as one live list, not as a tool step.
+                    self._todo_ids.add(block.get('id', ''))
+                    events += self._todo(_obj(block.get('input')).get('todos'))
+                elif kind == 'user' and block_type == 'tool_result' and block.get('tool_use_id', '') in self._todo_ids:
+                    continue
                 elif kind == 'assistant' and block_type == 'tool_use':
                     tool_id = block.get('id', '')
                     events += self._tool(tool_id, block.get('name', 'tool'), block.get('input', {}))
@@ -337,6 +366,8 @@ class CodexAdapter(Adapter):
             item_id = item.get('id', '')
             if item_type in ('agent_message', 'reasoning'):
                 return self._text(str(item_id), item.get('text'), thought=item_type == 'reasoning')
+            if item_type == 'todo_list':
+                return self._todo(item.get('items'))
             if item_type in ('command_execution', 'mcp_tool_call', 'file_change', 'web_search'):
                 args = item.get('arguments', item.get('changes', {}))
                 result = item.get('result', item.get('output'))

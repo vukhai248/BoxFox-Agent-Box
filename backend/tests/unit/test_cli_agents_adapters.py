@@ -347,3 +347,30 @@ def test_adapters_add_dir_argv_and_pr_mode_skip():
 
     opencode_argv = get_adapter('opencode', version='1.2.15').argv(model_id='anthropic/claude', add_dirs=dirs)
     assert '--add-dir' not in opencode_argv
+
+
+def test_claude_todowrite_becomes_one_todo_event_not_a_tool_step():
+    adapter = get_adapter('claude')
+    todos = [{'content': 'Read code', 'status': 'completed', 'activeForm': 'Reading'},
+             {'content': 'Fix bug', 'status': 'in_progress', 'activeForm': 'Fixing'},
+             {'content': 'Ship', 'status': 'pending', 'activeForm': 'Shipping'}]
+    events = adapter.feed({'type': 'assistant', 'message': {'id': 'm1', 'content': [
+        {'type': 'tool_use', 'id': 't1', 'name': 'TodoWrite', 'input': {'todos': todos}}]}})
+    assert events == [('todo', {'items': [{'text': 'Read code', 'status': 'completed'},
+                                          {'text': 'Fix bug', 'status': 'in_progress'},
+                                          {'text': 'Ship', 'status': 'pending'}]})]
+    assert adapter.feed({'type': 'user', 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]}}) == []
+
+
+def test_codex_todo_list_marks_the_first_open_item_in_progress():
+    adapter = get_adapter('codex')
+    item = {'id': 'i1', 'type': 'todo_list', 'items': [{'text': 'Plan', 'completed': True},
+                                                      {'text': 'Build', 'completed': False},
+                                                      {'text': 'Test', 'completed': False}]}
+    events = adapter.feed({'type': 'item.updated', 'item': item})
+    assert events == [('todo', {'items': [{'text': 'Plan', 'status': 'completed'},
+                                          {'text': 'Build', 'status': 'in_progress'},
+                                          {'text': 'Test', 'status': 'pending'}]})]
+    fresh = {'id': 'i1', 'type': 'todo_list', 'items': [{'text': 'Plan', 'completed': False}]}
+    assert adapter.feed({'type': 'item.started', 'item': fresh}) == [('todo', {'items': [{'text': 'Plan', 'status': 'pending'}]})]
