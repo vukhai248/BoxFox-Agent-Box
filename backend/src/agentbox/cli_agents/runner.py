@@ -62,6 +62,7 @@ class CliRunner:
         self.scanner = scanner
         self.timeout, self.output_limit, self.line_limit = timeout, output_limit, line_limit
         self.tasks, self.processes, self.locks = {}, {}, {}
+        self.shipping = set()
 
     def _scanner(self):
         if self.scanner is not None:
@@ -104,6 +105,10 @@ class CliRunner:
 
     async def submit(self, sid, body):
         async with self.locks.setdefault(sid, asyncio.Lock()):
+            # Completed CLI output may still be committing/pushing. Never start the next
+            # turn against a tree that shipping is reading or rotating.
+            if sid in self.shipping and sid in self.tasks:
+                await asyncio.shield(self.tasks[sid])
             session = self.runtime.store.get(sid)
             route = validate_route(cli_route(body, session['config']))
             prompt = body.get('prompt')
@@ -139,22 +144,9 @@ class CliRunner:
             snapshot = await scanner.scan() if hasattr(scanner, 'scan') else {'agents': []}
             version = next((a['version'] for a in snapshot['agents'] if a['id'] == route['cli']), None)
             adapter = get_adapter(route['cli'], version=version)
-            mode = self._mode(sid)
-            resume = (state.get('sessions') or {}).get(route['cli'])
             effort_supported = False
             if route['cli'] == 'claude' and route.get('effort'):
                 effort_supported = bool((await scanner.models('claude'))['efforts'])
-            try:
-                args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
-                                              effort=route.get('effort'), effort_supported=effort_supported)
-                if adapter.prompt_in_argv:
-                    # agy's -p takes the next argv item as its value, so attach the prompt to the
-                    # flag; this also keeps flag-shaped prompt text out of the option parser.
-                    args += [f'-p={prompt}']
-                env = dict(os.environ)
-                env.update(adapter.env(mode))
-            except ValueError:
-                raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             # CLI discovery awaits: a normal turn could have started meanwhile.
             session = self.runtime.store.get(sid)
             if not scanner.settings.enabled(route['cli']):
@@ -164,6 +156,21 @@ class CliRunner:
             config = session['config']
             # The project can be rebound or removed while CLI discovery awaits.
             cwd = self._binding(sid, config)
+            mode = self._mode(sid)
+            state = config.get('cliAgentState') or {}
+            resume = (state.get('sessions') or {}).get(route['cli'])
+            if (state.get('sessionPrModes') or {}).get(route['cli'], False) != bool(config.get('prMode')):
+                resume = None
+            try:
+                args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
+                                              effort=route.get('effort'), effort_supported=effort_supported)
+                if adapter.prompt_in_argv:
+                    # Attach flag-shaped prompt text as the value of agy's -p option.
+                    args += [f'-p={prompt}']
+                env = dict(os.environ)
+                env.update(adapter.env(mode))
+            except ValueError:
+                raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             config['route'] = route
             state = config.setdefault('cliAgentState', {})
             if invocation:
@@ -190,6 +197,57 @@ class CliRunner:
             return {'sessionId': sid, 'status': 'running'}
 
     async def _run(self, sid, prompt, args, env, cwd, adapter, turn, config):
+        if not config.get('prMode', False):
+            return await self._run_in_workspace(sid, prompt, args, env, cwd, adapter, turn, config)
+        from ..api.routes_pull_requests import service_for
+        from ..pull_requests import PrError
+        service = service_for(self.runtime)
+        body = dict(config.get('prOptions') or {})
+        ran = False
+        changed = False
+        try:
+            async with service.turn_workspace(sid, body) as record:
+                before = await service.fingerprint(record)
+                status = await self._run_in_workspace(
+                    sid, prompt, args, {**env, 'BOXFOX_PR_WORKTREE': record['worktree']},
+                    record['worktree'], adapter, turn, config)
+                ran = True
+                if status != 'completed':
+                    return
+                self.shipping.add(sid)
+                changed = await service.fingerprint(record) != before
+                if changed:
+                    await service.commit_turn(record, prompt)
+            if changed:
+                if config.get('autoShip', True):
+                    shipped = await service.ensure(sid, body)
+                    self.runtime.store.emit(sid, 'pr_ship', {
+                        'status': 'shipped', 'url': shipped['url'], 'number': shipped['number']})
+                else:
+                    self.runtime.store.emit(sid, 'pr_ship', {'status': 'committed'})
+        except asyncio.CancelledError:
+            if not ran:
+                self._preparation_failed(sid, turn, 'stopped')
+        except Exception as exc:
+            code = exc.code if isinstance(exc, PrError) else 'PR_SHIP_FAILED'
+            if ran:
+                self.runtime.store.emit(sid, 'pr_ship', {'status': 'error', 'code': code})
+            else:
+                self._preparation_failed(sid, turn, 'error', code)
+        finally:
+            self.shipping.discard(sid)
+
+    def _preparation_failed(self, sid, turn, status, code=None):
+        store = self.runtime.store
+        store.save(sid, store.get(sid)['messages'], status)
+        store.emit(sid, 'turn_end', {'turnId': turn, 'step': 1, 'status': status, 'durationMs': 0})
+        if code:
+            store.emit(sid, 'error', {'code': code, 'message': 'Unable to prepare the task PR worktree.',
+                                      'error': 'Unable to prepare the task PR worktree.'})
+        else:
+            store.emit(sid, 'finish', {'status': status})
+
+    async def _run_in_workspace(self, sid, prompt, args, env, cwd, adapter, turn, config):
         started, status, failure = time.monotonic(), 'completed', None
         process = None
         readers = []
@@ -203,8 +261,11 @@ class CliRunner:
             if adapter.session_id:
                 current = store.get(sid)['config']
                 sessions = current.setdefault('cliAgentState', {}).setdefault('sessions', {})
-                if sessions.get(config['route']['cli']) != adapter.session_id:
+                scopes = current['cliAgentState'].setdefault('sessionPrModes', {})
+                if (sessions.get(config['route']['cli']) != adapter.session_id
+                        or scopes.get(config['route']['cli']) != bool(config.get('prMode'))):
                     sessions[config['route']['cli']] = adapter.session_id
+                    scopes[config['route']['cli']] = bool(config.get('prMode'))
                     store.update_config(sid, current)
 
         async def read_pipe(pipe, parse):
@@ -241,6 +302,8 @@ class CliRunner:
             child_env = {**(os.environ if env is None else env), 'PWD': cwd}
             child_env.pop('OLDPWD', None)
             child_env.pop('INIT_CWD', None)
+            for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'):
+                child_env.pop(key, None)
             # Shield spawn so cancellation never loses a process created by the OS.
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
                 *args, cwd=cwd, env=child_env, stdin=asyncio.subprocess.PIPE,
@@ -312,12 +375,13 @@ class CliRunner:
                 emit('error', {'code': failure[0], 'message': failure[1], 'error': failure[1]})
             else:
                 emit('finish', {'status': status})
+        return status
 
     async def stop(self, sid):
         task = self.tasks.get(sid)
         if task is None:
             return False
-        if not task.done():
+        if not task.done() and sid not in self.shipping:
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
         return True

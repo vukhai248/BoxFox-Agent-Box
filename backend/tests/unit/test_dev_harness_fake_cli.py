@@ -210,3 +210,43 @@ def test_cli_api_failure_and_stop_leave_session_quiescent(tmp_path, cli):
         assert await wait_idle(runtime, sid) == 'completed'
 
     run_cli_harness(tmp_path, scenario)
+
+
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
+def test_fake_cli_pr_mode_worktree_and_ship_events(tmp_path, cli):
+    from app_api_helpers import wait_idle
+
+    async def scenario(client, runtime):
+        await api(client, 'POST', f'/api/agent/cli-agents/{cli}/connect')
+        _, created = await api(client, 'POST', '/api/agent/sessions', {
+            'skills': [], 'agent': {'kind': 'cli', 'cli': cli}})
+        sid = created['id']
+        path = f'/api/agent/sessions/{sid}'
+        owner = Path(runtime.store.get(sid)['config']['machineBinding']['workspace'])
+        await api(client, 'PUT', path + '/pr/mode', {'enabled': True})
+        _, pr = await api(client, 'GET', path + '/pr')
+        assert pr['mode'] is True
+        await api(client, 'POST', path + '/turns', {'prompt': 'inspect offline'})
+        assert await wait_idle(runtime, sid) == 'completed'
+        assert not any(e['type'] == 'pr_ship' for e in runtime.store.events(sid))
+        await api(client, 'POST', path + '/turns', {'prompt': 'edit offline'})
+        assert await wait_idle(runtime, sid) == 'completed'
+        _, pr = await api(client, 'GET', path + '/pr')
+        assert (Path(pr['worktree']) / 'fake-task.txt').read_text().strip() == 'edit offline'
+        assert not (owner / 'fake-task.txt').exists()
+        ships = [e['data'] for e in runtime.store.events(sid) if e['type'] == 'pr_ship']
+        assert ships == [{'status': 'shipped', 'url': pr['url'], 'number': pr['number']}]
+        await api(client, 'PUT', path + '/pr/mode', {'enabled': True, 'autoShip': False})
+        await api(client, 'POST', path + '/turns', {'prompt': 'edit local offline'})
+        assert await wait_idle(runtime, sid) == 'completed'
+        assert [e['data'] for e in runtime.store.events(sid) if e['type'] == 'pr_ship'][-1] == {'status': 'committed'}
+        async def fail_ship(*args):
+            from agentbox.pull_requests import PrError
+            raise PrError('PUSH_REJECTED', 'fake failure')
+        runtime.pr_service.ensure = fail_ship
+        await api(client, 'PUT', path + '/pr/mode', {'enabled': True, 'autoShip': True})
+        await api(client, 'POST', path + '/turns', {'prompt': 'edit shipping failure'})
+        assert await wait_idle(runtime, sid) == 'completed'
+        assert [e['data'] for e in runtime.store.events(sid) if e['type'] == 'pr_ship'][-1] == {
+            'status': 'error', 'code': 'PUSH_REJECTED'}
+    run_cli_harness(tmp_path, scenario)

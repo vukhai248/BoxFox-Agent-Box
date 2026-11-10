@@ -199,7 +199,7 @@ def test_non_fast_forward_never_forces(setup):
 
 def test_capabilities_cached_and_auth_errors(setup, monkeypatch):
     s = setup
-    assert run(s.service.status(s.sid)) == {'state': 'none', 'ghAvailable': True, 'authenticated': True}
+    assert run(s.service.status(s.sid)) == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False}
     gh_state(s, unauthenticated=True)
     assert run(s.service.status(s.sid))['authenticated'] is True
     service = PullRequestService(s.runtime)

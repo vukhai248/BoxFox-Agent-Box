@@ -6,7 +6,7 @@ def test_fake_pr_routes_and_closed_choices(tmp_path):
         sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
         path = f'/api/agent/sessions/{sid}/pr'
         response = await client.get(path, headers=ADMIN)
-        assert await response.json() == {'state': 'none', 'ghAvailable': True, 'authenticated': True}
+        assert await response.json() == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False}
         response = await client.post(path + '/ship', json={'title': 'Demo', 'draft': False}, headers=ADMIN)
         assert response.status == 200, await response.text()
         first = await response.json()
@@ -29,6 +29,35 @@ def test_fake_pr_routes_and_closed_choices(tmp_path):
         assert response.status == 400
         response = await client.get('/api/agent/sessions/missing/pr', headers=ADMIN)
         assert response.status == 404 and (await response.json())['code'] == 'SESSION_NOT_FOUND'
+    run_fake(tmp_path, scenario)
+
+
+def test_pr_mode_validated_persisted_and_authenticated(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        path = f'/api/agent/sessions/{sid}/pr'
+        response = await client.put(path + '/mode', json={'enabled': True})
+        assert response.status == 403
+        for payload in (None, [], {}, {'enabled': 1}, {'enabled': True, 'base': '--help'},
+                        {'enabled': True, 'prefix': '../'}, {'enabled': False, 'autoShip': 1}):
+            response = await client.put(path + '/mode', json=payload, headers=ADMIN)
+            assert response.status == 400, await response.text()
+        response = await client.put(path + '/mode', data='{bad', headers=ADMIN)
+        assert response.status == 400
+        assert not runtime.store.get(sid)['config'].get('prMode', False)
+        response = await client.put(path + '/mode', json={'enabled': True, 'base': 'release',
+                                   'prefix': 'tasks/'}, headers=ADMIN)
+        assert response.status == 200 and await response.json() == {'mode': True}
+        config = runtime.store.get(sid)['config']
+        assert config['prMode'] is True and config['autoShip'] is True
+        assert config['prOptions'] == {'base': 'release', 'prefix': 'tasks/'}
+        assert (await (await client.get(path, headers=ADMIN)).json())['mode'] is True
+        response = await client.put(path + '/mode', json={'enabled': False}, headers=ADMIN)
+        assert await response.json() == {'mode': False}
+        assert (await (await client.get(path, headers=ADMIN)).json())['mode'] is False
+        response = await client.put('/api/agent/sessions/missing/pr/mode',
+                                   json={'enabled': True}, headers=ADMIN)
+        assert response.status == 404
     run_fake(tmp_path, scenario)
 
 

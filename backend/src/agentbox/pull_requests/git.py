@@ -35,7 +35,7 @@ def executable(tool):
     return [resolved]
 
 
-async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024):
+async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024, strip_output=True):
     """Drain both pipes concurrently; kill the process tree on limits or cancellation."""
     argv = executable(tool) + list(args)
     env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1',
@@ -59,7 +59,8 @@ async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024)
                 raise PrError('PR_OUTPUT_LIMIT', 'Command output exceeded the limit.', 502)
             if keep:
                 chunks.append(chunk)
-        return b''.join(chunks).decode('utf-8', 'replace').strip()
+        output = b''.join(chunks).decode('utf-8', 'replace')
+        return output.strip() if strip_output else output
 
     async def execute():
         nonlocal proc, readers

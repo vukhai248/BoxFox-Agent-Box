@@ -49,6 +49,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import asynccontextmanager
+import hashlib
 import json
 import os
 import re
@@ -530,6 +532,7 @@ class FakePullRequests:
         self.runtime, self.profile = runtime, profile
         self.records = {}
         self.number = 0
+        self.locks = {}
 
     def session(self, sid):
         from agentbox.pull_requests import PrError
@@ -539,14 +542,54 @@ class FakePullRequests:
             raise PrError('SESSION_NOT_FOUND', 'Session not found.', 404) from None
 
     async def status(self, sid):
-        self.session(sid)
-        return {**self.records.get(sid, {'state': 'none'}), 'ghAvailable': True, 'authenticated': True}
+        session = self.session(sid)
+        return {**self.records.get(sid, {'state': 'none'}), 'ghAvailable': True, 'authenticated': True,
+                'mode': session['config'].get('prMode', False)}
 
     async def refresh(self, sid):
-        self.session(sid)
-        return dict(self.records.get(sid, {'state': 'none'}))
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            self.session(sid)
+            return dict(self.records.get(sid, {'state': 'none'}))
 
     async def ensure(self, sid, body=None):
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            return await self._ensure(sid, body)
+
+    @asynccontextmanager
+    async def turn_workspace(self, sid, body=None):
+        from agentbox.pull_requests import PrError
+        from agentbox.api.app_surface import binding_of
+        body = body or {}
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            session = self.session(sid)
+            binding = binding_of(self.runtime, sid, session['config'])
+            workspace = binding.get('workspace')
+            if binding.get('mode') != 'host' or not workspace or not Path(workspace).is_dir():
+                raise PrError('PROJECT_MISSING', 'Select an existing host project folder.', 409)
+            record = self.records.get(sid)
+            if record and record['state'] == 'closed':
+                raise PrError('PR_CLOSED', 'Choose reopen or newPr to continue.', 409)
+            if not record or record['state'] == 'merged':
+                record = self._record(sid, body, workspace, session)
+                record.update(number=None, url=None, state='none', headSha=None)
+                self.records[sid] = record
+            wt = Path(record['worktree'])
+            wt.mkdir(parents=True, exist_ok=True)
+            yield dict(record)
+
+    async def fingerprint(self, record):
+        wt = Path(record['worktree'])
+        digest = hashlib.sha256()
+        for path in sorted(wt.rglob('*')):
+            if path.is_file():
+                digest.update(str(path.relative_to(wt)).encode())
+                digest.update(path.read_bytes())
+        return digest.hexdigest()
+
+    async def commit_turn(self, record, prompt):
+        self.records[record['sessionId']]['headSha'] = await self.fingerprint(record)
+
+    async def _ensure(self, sid, body=None):
         from agentbox.api.app_surface import binding_of
         from agentbox.pull_requests import PrError
         from agentbox.pull_requests.service import options
@@ -562,18 +605,27 @@ class FakePullRequests:
         if old and (old['state'] == 'open' or (old['state'] == 'closed' and body.get('reopen'))):
             old.update(state='open', updatedAt=time.time())
             return dict(old)
+        if old and old['state'] == 'none':
+            self.number += 1
+            old.update(number=self.number, url=f'https://example.invalid/boxfox/fake/pull/{self.number}',
+                       state='open', updatedAt=time.time())
+            return dict(old)
         self.number += 1
+        record = self._record(sid, body, workspace, session)
+        self.records[sid] = record
+        return dict(record)
+
+    def _record(self, sid, body, workspace, session):
         title = body.get('title') or session['config'].get('title') or 'Task changes'
         slug = re.sub(r'[^a-z0-9]+', '-', title.lower()).strip('-')[:45] or 'task'
         record = {'sessionId': sid, 'projectPath': workspace, 'repoRoot': workspace,
                   'worktree': str(self.profile / 'pr-worktrees' / sid),
-                  'branch': f'{body.get("prefix", "boxfox/")}{slug}-{sid[:6]}-{self.number}',
+                  'branch': f'{body.get("prefix", "boxfox/")}{slug}-{sid[:6]}-{secrets.token_hex(3)}',
                   'base': body.get('base', 'main'), 'number': self.number,
                   'url': f'https://example.invalid/boxfox/fake/pull/{self.number}', 'title': title,
                   'state': 'open', 'draft': body.get('draft', True), 'headSha': f'{self.number:040x}',
                   'lastReviewedSha': None, 'checks': [], 'updatedAt': time.time()}
-        self.records[sid] = record
-        return dict(record)
+        return record
 
 
 def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=True, gateway='scripted',

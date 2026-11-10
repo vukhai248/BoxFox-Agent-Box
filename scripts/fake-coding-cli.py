@@ -7,6 +7,8 @@ the process alive for Stop tests; ``fail`` returns a deterministic nonzero exit.
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import re
 import sys
 import time
@@ -181,6 +183,9 @@ def main(argv=None):
             emit({'type': 'error', 'sessionID': session, 'error': {'message': message}})
         print(message, file=sys.stderr, flush=True)
         return 1
+    # Opt-in PR fixture: only the harness runner enables this inside its isolated tree.
+    if os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd()) and re.search(r'\bedit\b', prompt, re.I):
+        (Path.cwd() / 'fake-task.txt').write_text(prompt + '\n', encoding='utf-8')
     usage = {'input_tokens': 21, 'output_tokens': 13}
     if cli == 'claude':
         emit({'type': 'result', 'subtype': 'success', 'session_id': session, 'is_error': False,

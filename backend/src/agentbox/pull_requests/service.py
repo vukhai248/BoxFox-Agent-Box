@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -42,6 +43,34 @@ def options(body):
     return body
 
 
+def mode_options(body):
+    if (not isinstance(body, dict) or set(body) - {'enabled', 'base', 'prefix', 'autoShip'}
+            or not isinstance(body.get('enabled'), bool)):
+        raise PrError('REQUEST_INVALID', 'Mode requires enabled (boolean), with optional base, prefix and autoShip.')
+    if 'autoShip' in body and not isinstance(body['autoShip'], bool):
+        raise PrError('REQUEST_INVALID', 'autoShip must be a boolean.')
+    options({k: body[k] for k in ('base', 'prefix') if k in body})
+    return body
+
+
+def set_mode(runtime, sid, body):
+    body = mode_options(body)
+    try:
+        config = runtime.store.get(sid)['config']
+    except KeyError:
+        raise PrError('SESSION_NOT_FOUND', 'Session not found.', 404) from None
+    config['prMode'] = body['enabled']
+    for key in ('base', 'prefix'):
+        if key in body:
+            config.setdefault('prOptions', {})[key] = body[key]
+    if 'autoShip' in body:
+        config['autoShip'] = body['autoShip']
+    elif body['enabled']:
+        config.setdefault('autoShip', True)
+    runtime.store.update_config(sid, config)
+    return {'mode': config['prMode']}
+
+
 class PullRequestService:
     def __init__(self, runtime):
         self.runtime = runtime
@@ -74,9 +103,10 @@ class PullRequestService:
         return Path(workspace).resolve()
 
     async def status(self, sid):
-        self._session(sid)
+        session = self._session(sid)
         record = self.store.get(sid) or {'state': 'none'}
-        return {**record, **await self.gh.capabilities(self.profile)}
+        return {**record, **await self.gh.capabilities(self.profile),
+                'mode': session['config'].get('prMode', False)}
 
     async def refresh(self, sid):
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -179,7 +209,7 @@ class PullRequestService:
             await git.run(wt, '-c', 'user.name=BoxFox', '-c', 'user.email=boxfox@local',
                           'commit', '-m', body.get('commitMessage') or body.get('title') or record['title'])
 
-    async def _rotate(self, record, body):
+    async def _rotate(self, record, body, *, allow_empty=False):
         repo, wt = record['repoRoot'], record['worktree']
         base = body.get('base', record['base'])
         start = await self._base(repo, base)
@@ -187,7 +217,7 @@ class PullRequestService:
         # carry their whole diff; merged PRs carry only changes after their last pushed head.
         ancestor = (self.store.pushed_sha(record['sessionId']) or record['headSha']) if record['state'] == 'merged' else start
         commits = (await git.run(wt, 'rev-list', '--reverse', f'{ancestor}..HEAD')).stdout.splitlines()
-        if not commits:
+        if not commits and not allow_empty:
             raise PrError('NOTHING_TO_SHIP', 'The task has no new commits to put on another PR.', 409)
         branch = self._branch(record['sessionId'], body.get('title') or record['title'],
                               body.get('prefix', 'boxfox/'))
@@ -208,6 +238,65 @@ class PullRequestService:
                                'state': 'none', 'draft': body.get('draft', True),
                                'title': body.get('title') or record['title'], 'headSha': None,
                                'lastReviewedSha': None, 'checks': []}, finish_rotation=True)
+
+    @asynccontextmanager
+    async def turn_workspace(self, sid, body=None):
+        """Lease the task tree across a turn; manual ships/refreshes share this lock."""
+        body = options({} if body is None else body)
+        async with self.locks.setdefault(sid, asyncio.Lock()):
+            project = self._project(sid)
+            root = await git.run(project, 'rev-parse', '--show-toplevel', code='NOT_A_GIT_REPO',
+                                 message='The selected project is not a Git repository.')
+            repo = Path(root.stdout).resolve()
+            record = self.store.get(sid)
+            if record:
+                if record['projectPath'] != str(project) or record['repoRoot'] != str(repo):
+                    raise PrError('PROJECT_MISSING', 'Restore the session\'s original project before continuing.', 409)
+                await self._recover_rotation(record)
+                await self._validate_tree(record)
+                if record['number']:
+                    # Offline/auth failures belong to shipping, not the CLI turn. Keep the
+                    # last known lifecycle state when GitHub cannot be consulted.
+                    try:
+                        await self.gh.require(repo)
+                        record = await self._refresh(record)
+                    except PrError:
+                        pass
+                if record['state'] == 'closed':
+                    raise PrError('PR_CLOSED', 'The owner closed this PR. Choose reopen or newPr to continue.', 409)
+                if record['state'] == 'merged':
+                    await self._commit(record, body)
+                    record = await self._rotate(record, body, allow_empty=True)
+                elif body.get('base', record['base']) != record['base']:
+                    raise PrError('REQUEST_INVALID', 'An existing task branch keeps its original base.')
+            else:
+                record = await self._prepare(sid, project, repo, body)
+            yield record
+
+    async def fingerprint(self, record):
+        """Compare file contents, including dirty/untracked files left by earlier turns."""
+        await self._validate_tree(record)
+        wt = Path(record['worktree'])
+        digest = hashlib.sha256()
+        for args in (('rev-parse', 'HEAD'), ('diff', '--no-ext-diff', '--no-textconv', '--binary', 'HEAD', '--'),
+                     ('ls-files', '--others', '--exclude-standard', '-z')):
+            value = (await git.run(wt, *args, strip_output=False)).stdout
+            digest.update(value.encode('utf-8'))
+            if args[0] == 'ls-files':
+                for name in filter(None, value.split('\0')):
+                    path = wt / name
+                    if path.is_symlink():
+                        digest.update(os.readlink(path).encode('utf-8'))
+                    else:
+                        with path.open('rb') as stream:
+                            while chunk := stream.read(65536):
+                                digest.update(chunk)
+        return digest.hexdigest()
+
+    async def commit_turn(self, record, prompt):
+        await self._validate_tree(record)
+        first = prompt.splitlines()[0].strip() or 'Task changes'
+        await self._commit(record, {'commitMessage': ('boxfox: ' + first)[:72]})
 
     async def ensure(self, sid, body=None):
         body = options({} if body is None else body)

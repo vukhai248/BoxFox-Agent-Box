@@ -252,15 +252,47 @@ It uses the session's durable Local/host `machineBinding`; the bound project mus
 and match its registered project. The owner's checkout and dirty files are never committed or
 checked out. Task changes belong in `<profile>/pr-worktrees/<sessionId>` on a generated branch.
 The record is saved in the harness SQLite database's `pr_records` table, including when the first
-ship creates an empty worktree and returns `NOTHING_TO_SHIP`. CLI turns are connected in Phase 2.
+ship creates an empty worktree and returns `NOTHING_TO_SHIP`.
 
-All three routes use the normal harness authentication boundary:
+All four routes use the normal harness authentication boundary:
 
 | Method | Path | Response |
 |---|---|---|
-| GET | `/api/agent/sessions/{sid}/pr` | Record plus `ghAvailable` and `authenticated` (capabilities cached for 60 seconds) |
+| GET | `/api/agent/sessions/{sid}/pr` | Record plus boolean `mode`, `ghAvailable` and `authenticated` (capabilities cached for 60 seconds) |
 | POST | `/api/agent/sessions/{sid}/pr/ship` | Updated record |
 | POST | `/api/agent/sessions/{sid}/pr/refresh` | Record with current GitHub state/checks; no request body needed |
+| PUT | `/api/agent/sessions/{sid}/pr/mode` | `{ "mode": true }` (or false) |
+
+PR mode defaults to false. Enable it with `{"enabled":true,"base":"main","prefix":"boxfox/"}`;
+`base` and `prefix` are optional and use the ship defaults below. This persists `prMode` and
+`prOptions: {base?, prefix?}` in the session config. The endpoint also accepts optional boolean
+`autoShip`; enabling mode defaults the session's `autoShip` to true if unset and preserves an
+explicit false. `{"enabled":false}` restores CLI turns in the bound project folder.
+
+In PR mode, CLI turns create/reuse the task worktree before starting the CLI process. The
+same permission flags apply with the worktree as cwd and PWD; native CLI conversations are
+resumed only in the same mode. After a successful turn that changed tracked or untracked
+file contents (or made commits), BoxFox commits pending worktree edits with `boxfox: ` plus
+the prompt's first line, truncated to 72 characters total. With `autoShip:true`, `ensure()`
+then pushes and creates/updates the task PR. With false, the commit stays local. No-op, failed
+and stopped turns do not commit or ship. Dirty files from an earlier failed turn alone do
+not cause a no-op turn to ship.
+
+The CLI turn completes independently of the post-turn ship. Session events use:
+
+```json
+{"type":"pr_ship","data":{"status":"shipped","url":"https://github.com/owner/example/pull/42","number":42}}
+{"type":"pr_ship","data":{"status":"committed"}}
+{"type":"pr_ship","data":{"status":"error","code":"PUSH_REJECTED"}}
+```
+
+`pr_ship` follows the turn's completion events. Commit/push/PR failures leave the turn
+completed and emit only the normalized error code. Shipping serializes per session, including
+manual ships; the next CLI turn waits for an active ship. Stop during shipping waits for it
+to settle. A task-tree lease also prevents manual ship/refresh from racing an active CLI turn.
+Merged PRs rotate onto the freshly fetched base before the next PR-mode turn; closed PRs
+require the owner's explicit reopen/newPr choice. If GitHub cannot be reached before a turn,
+the last known PR lifecycle state is used and shipping reports any subsequent failure.
 
 Ship accepts a JSON object (every field is optional):
 
@@ -311,7 +343,7 @@ Record shape (nullable fields are shown as null before a PR exists):
 ```
 
 `state` is `none | open | merged | closed`. Before any worktree is prepared, GET returns
-`{"state":"none","ghAvailable":true,"authenticated":true}` (capabilities reflect the local CLI).
+`{"state":"none","mode":false,"ghAvailable":true,"authenticated":true}` (capabilities reflect the local CLI).
 Refresh without a PR returns the pending record or `{"state":"none"}`. Check states and
 conclusions are lower case; a pending check has a null conclusion. `updatedAt` is Unix seconds.
 `lastReviewedSha` is reserved for Phase 3 and stays null until review is implemented.
@@ -327,6 +359,9 @@ a 120-second command timeout (15 seconds for capability probes), and a combined 
 No command output, arguments, tokens or environment are logged. Executables are resolved with
 `shutil.which`; `BOXFOX_GIT` and `BOXFOX_GH` can override them, including an explicit Python
 script for offline tests. Batch/shell launchers are rejected. The fake development harness
-always mirrors these three routes using in-memory records and `example.invalid` URLs; it
-never invokes git or gh for these routes. Fake state can be changed through
+always mirrors these four routes and `pr_ship` events using in-memory records, isolated fake
+task directories and `example.invalid` URLs; it never invokes git or gh for PR operations.
+With `--fake-cli` and PR mode on, a prompt containing `edit` changes `fake-task.txt` in the
+fake task directory to exercise automatic shipping; other successful prompts are no-ops.
+Fake state can be changed through
 `runtime.pr_service.records[sid]` in app integration tests and resets with the harness.
