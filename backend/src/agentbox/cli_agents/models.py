@@ -1,0 +1,203 @@
+"""Cached, noninteractive CLI model metadata. Never starts a model turn."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tomllib
+
+from .process import terminate_tree
+from .runner import CliAgentError
+
+_ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]')
+_EFFORT = re.compile(r'^[a-z]{2,10}$')
+
+
+def _fallback_efforts(model):
+    return ['low', 'medium', 'high'] if re.search(
+        r'(?:gpt-[5-9]|(?:^|/)o[134](?:-|$)|reason|thinking|deepseek-(?:r|v[4-9])|glm-5|kimi-k[3-9]|gemini-(?:[3-9]|2\.5)|claude-(?:opus|sonnet)-[4-9])',
+        model, re.I) else []
+
+
+def parse_opencode(output):
+    """V1 verbose output is an ID line followed by a pretty-printed JSON object.
+
+    V2/plain output may expose only IDs (including #variant suffixes).
+    """
+    text = _ANSI.sub('', output)
+    matches = list(re.finditer(r'^([\w.-]+/[\w./:@+-]+)(?:#([a-z]{2,10}))?\s*$', text, re.M))
+    rows = {}
+    for index, match in enumerate(matches):
+        mid, variant = match.group(1, 2)
+        tail = text[match.end():matches[index + 1].start() if index + 1 < len(matches) else len(text)].strip()
+        metadata = None
+        if tail.startswith('{'):
+            try:
+                metadata, _ = json.JSONDecoder().raw_decode(tail)
+            except ValueError:
+                pass
+        efforts = _fallback_efforts(mid)
+        if isinstance(metadata, dict):
+            variants = metadata.get('variants')
+            if isinstance(variants, dict):
+                efforts = [key for key, value in variants.items() if _EFFORT.fullmatch(key)
+                           and not (isinstance(value, dict) and value.get('disabled'))]
+            elif isinstance(variants, list):
+                efforts = [item['id'] for item in variants if isinstance(item, dict)
+                           and isinstance(item.get('id'), str) and _EFFORT.fullmatch(item['id'])
+                           and not item.get('disabled')]
+            else:
+                capabilities = metadata.get('capabilities')
+                reasoning = metadata.get('reasoning', capabilities.get('reasoning')
+                                         if isinstance(capabilities, dict) else None)
+                if reasoning is False:
+                    efforts = []
+                elif reasoning is True:
+                    efforts = ['low', 'medium', 'high']
+                elif isinstance(reasoning, dict):
+                    declared = reasoning.get('effort', []) if reasoning.get('supported') else []
+                    efforts = [e for e in declared if isinstance(e, str) and _EFFORT.fullmatch(e)
+                               and e != 'default'] if isinstance(declared, list) else []
+        row = rows.setdefault(mid, {'id': mid, 'label': mid, 'efforts': efforts})
+        if variant and variant not in row['efforts']:
+            row['efforts'].append(variant)
+    return list(rows.values())
+
+
+_AGY_LEVELS = ('low', 'medium', 'high')
+
+
+def parse_agy(output):
+    """`agy models` prints `<id>	<label>`; ids ending in -low/-medium/-high are one model with levels."""
+    rows = {}
+    for line in _ANSI.sub('', output).splitlines():
+        # CLI tables may prefix the selected row with a marker or a column bar.
+        match = re.match(r'^\s*(?:[*>│|✓]\s*)?([a-z][a-z0-9]*(?:[.-][a-z0-9]+)+)(?:\s+(.*\S))?\s*$', line)
+        if not match:
+            continue
+        mid, label = match.group(1), (match.group(2) or match.group(1))
+        level = next((lv for lv in _AGY_LEVELS if mid.endswith('-' + lv)), None)
+        if level:
+            base = mid[:-len(level) - 1]
+            label = re.sub(r'\s*\((?:low|medium|high)\)\s*$', '', label, flags=re.I) or base
+            row = rows.setdefault(base, {'id': base, 'label': label, 'efforts': []})
+            row['efforts'].append(level)
+        else:
+            rows.setdefault(mid, {'id': mid, 'label': label, 'efforts': []})
+    for row in rows.values():
+        row['efforts'].sort(key=lambda lv: _AGY_LEVELS.index(lv) if lv in _AGY_LEVELS else 99)
+    return list(rows.values())
+
+
+def claude_efforts(help_text):
+    match = re.search(r'(?m)^\s*--effort\b[^\n]*(?:\n[ \t]+[^\n]+)*', help_text)
+    if not match:
+        return []
+    values = re.search(r'\((?:choices:\s*)?([a-z, \"\']+)\)', match.group())
+    if values:
+        return list(dict.fromkeys(re.findall(r'\b[a-z]{2,10}\b', values.group(1))))
+    return ['low', 'medium', 'high']
+
+
+def codex_model(path):
+    """Read just the top-level model assignment, never account or profile settings."""
+    try:
+        with Path(path).open(encoding='utf-8') as stream:
+            for line in stream:
+                if line.lstrip().startswith('['):
+                    break
+                if re.match(r'^\s*model\s*=', line):
+                    value = tomllib.loads(line).get('model')
+                    return value if isinstance(value, str) and value.strip() and len(value) <= 256 else None
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+class ModelCatalog:
+    def __init__(self, scanner, *, codex_config=None):
+        self.scanner = scanner
+        self.codex_config = codex_config if codex_config is not None else Path.home() / '.codex' / 'config.toml'
+        self.cache = {}
+        self.locks = {}
+
+    def invalidate(self, cli):
+        self.cache.pop(cli, None)
+
+    async def _output(self, cli, args):
+        command = await self.scanner.command(cli)
+        options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
+        proc = None
+        readers = []
+
+        async def drain(stream):
+            result = bytearray()
+            while block := await stream.read(65536):
+                result.extend(block[:max(0, 8 * 1024 * 1024 - len(result))])
+            return bytes(result)
+
+        try:
+            spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+                *command, *args, stdin=subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **options))
+            try:
+                proc = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                proc = await spawn
+                raise
+            readers = [asyncio.create_task(drain(proc.stdout)), asyncio.create_task(drain(proc.stderr))]
+            stdout, _ = await asyncio.gather(*readers)
+            await proc.wait()
+            if proc.returncode:
+                raise ValueError('Metadata command failed')
+            return stdout.decode('utf-8', errors='replace')
+        finally:
+            if proc is not None and proc.returncode is None:
+                await terminate_tree(proc)
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+
+    async def _load(self, cli):
+        default = None
+        if cli == 'codex':
+            default = codex_model(self.codex_config)
+            ids = list(dict.fromkeys(['gpt-6.1-sol', 'gpt-6.1', 'gpt-6.1-mini'] + ([default] if default else [])))
+            efforts = ['low', 'medium', 'high', 'xhigh']
+            rows = [{'id': mid, 'label': mid, 'efforts': list(efforts)} for mid in ids]
+        elif cli == 'claude':
+            efforts = claude_efforts(await self._output(cli, ['--help']))
+            rows = [{'id': mid, 'label': 'Claude ' + mid.title(), 'efforts': list(efforts)}
+                    for mid in ('opus', 'sonnet', 'haiku')]
+        elif cli == 'opencode':
+            try:
+                output = await self._output(cli, ['models', '--verbose'])
+            except ValueError:
+                output = await self._output(cli, ['models'])
+            rows = parse_opencode(output)
+        elif cli == 'agy':
+            rows = parse_agy(await self._output(cli, ['models']))
+        else:
+            raise CliAgentError('CLI_AGENT_UNSUPPORTED', 'This CLI has no execution adapter in this build.', 409)
+        return {'models': rows, 'efforts': list(dict.fromkeys(e for row in rows for e in row['efforts'])),
+                'defaultModel': default, 'source': 'static' if cli in ('codex', 'claude') else 'cli'}
+
+    async def get(self, cli, *, refresh=False):
+        async def cached_load():
+            async with self.locks.setdefault(cli, asyncio.Lock()):
+                if refresh or cli not in self.cache:
+                    self.cache[cli] = await self._load(cli)
+                return copy.deepcopy(self.cache[cli])
+
+        try:
+            return await asyncio.wait_for(cached_load(), timeout=15)
+        except TimeoutError:
+            raise CliAgentError('CLI_AGENT_MODELS_TIMEOUT', 'CLI model discovery timed out.', 504) from None
+        except CliAgentError:
+            raise
+        except (OSError, ValueError):
+            raise CliAgentError('CLI_AGENT_UNAVAILABLE', 'Could not read CLI model metadata.', 409) from None

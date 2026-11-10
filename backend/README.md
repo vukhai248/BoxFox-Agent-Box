@@ -147,16 +147,64 @@ Tests: `PYTHONPATH=src python -m pytest tests/unit/test_providers_*.py -q`.
 ## CLI agents — `cli_agents/`
 
 `GET /api/agent/cli-agents` and `POST /api/agent/cli-agents/scan` discover installed
-CLIs using only `--version`; login remains unknown. Claude, Codex, OpenCode and
+CLIs using only `--version`; login remains unknown. Scanning never connects a CLI.
+Every agent defaults to `enabled: false`; manual choices are atomically persisted
+in `cli-agents.json` beside `providers.json` in the harness profile. Claude, Codex, OpenCode and
 Antigravity (`agy`, format checked against 1.5.3) have execution adapters.
-Create a Local session with `agent: {kind: "cli", cli: "agy"}` and submit turns
-with `route: {cli: "agy", modelId?: "gemini-3.8-flash-high"}`. Use model IDs from
-`agy models`, such as `gemini-4-argon-high`; omit modelId to use the CLI default.
+`POST /api/agent/cli-agents/{cli}/connect` re-probes just that CLI with `--version`
+and enables it only when ready. `POST .../{cli}/disconnect` disables it. Both
+return the agent object directly, including failed/unsupported connection attempts
+(HTTP 200, `enabled: false`, a non-ready `status`, and a short `error`). Unknown
+IDs return HTTP 404 `CLI_AGENT_NOT_FOUND`. Inventory has this shape:
+
+```json
+{"agents":[{"id":"codex","name":"Codex","path":"<executable>","version":"<version>","supported":true,"loggedIn":null,"notes":"<installation notes>","enabled":false,"status":"ready","error":null}],"scannedAt":"<UTC ISO timestamp>"}
+```
+
+`path` and `version` may be null. `status` is `ready`, `unsupported`, `missing`,
+or `error`; a non-ready `error` is one line of at most 120 characters, with no
+paths or stack trace. The provider catalog's `cliAgents` rows have the same
+fields plus `route: {"cli":"codex"}`.
+
+`GET /api/agent/cli-agents/{cli}/models` works before connecting. Results are
+cached per CLI in memory; `?refresh=1` refreshes the entry. Discovery has a
+15-second deadline and never prompts a model. Example response:
+
+```json
+{"models":[{"id":"gpt-6.1-sol","label":"gpt-6.1-sol","efforts":["low","medium","high","xhigh"]}],"efforts":["low","medium","high","xhigh"],"defaultModel":"gpt-6.1-sol","source":"static"}
+```
+
+`defaultModel` is null when unknown; `source` is `cli` or `static`. The top-level
+`efforts` is the union of the models' efforts. OpenCode reads `models --verbose`
+variants, falling back to `models` and low/medium/high hints for recognizable
+reasoning models (other models have no effort choices). Agy reads `agy models`
+and returns no efforts because its model IDs include the level. Codex lists
+`gpt-6.1-sol`, `gpt-6.1`, `gpt-6.1-mini`, plus the top-level `model` key from
+`~/.codex/config.toml` when present; only that setting is interpreted. Claude
+lists `opus`, `sonnet`, `haiku` with labels `Claude Opus`, `Claude Sonnet`,
+`Claude Haiku`; efforts come from `claude --help` when `--effort` is supported.
+Metadata command failures return HTTP 409 `CLI_AGENT_UNAVAILABLE`; timeouts
+return HTTP 504 `CLI_AGENT_MODELS_TIMEOUT` without raw CLI diagnostics.
+
+Create a Local session with `agent: {"kind":"cli","cli":"codex","modelId":"gpt-6.1-sol","effort":"high"}`
+and submit turns with optional `route: {"cli":"codex","modelId":"gpt-6.1-sol","effort":"high"}`.
+Omit `modelId` to use the CLI default. `effort` is optional and must match
+`^[a-z]{2,10}$` (invalid values return HTTP 400 `CLI_AGENT_ROUTE_INVALID`).
+Codex receives `-c model_reasoning_effort="high"`; OpenCode receives
+`--model provider/model#high` (select a model when choosing effort); Claude
+receives `--effort high` only if supported; agy ignores effort.
+Disconnected turns return HTTP 409 with
+`{"code":"CLI_AGENT_DISABLED","error":"CLI_AGENT_DISABLED: Connect Codex in Settings › CLI agents first."}`.
 CLI turns currently accept text only and require a host project folder; Box is
 rejected. Stop terminates the process tree. Authentication stays with each CLI.
+An unbound project returns HTTP 409 `CLI_AGENT_PROJECT_REQUIRED`. A deleted
+bound folder returns HTTP 409 with
+`{"code":"CLI_AGENT_PROJECT_MISSING","error":"CLI_AGENT_PROJECT_MISSING: Project folder not found: <workspace>. Pick the folder again."}`.
+Each `MachineRegistry.state().projects` row adds `exists: true|false` to its
+existing `id`, `path`, and `name` fields.
 
-Agy runs `-p --output-format stream-json`, with `--` followed by the prompt as the
-final argument and empty stdin. Other adapters receive prompts on stdin. Prompts in agy's argv
+Agy runs `--output-format stream-json`, with the prompt attached as the
+final `-p=<prompt>` argument and empty stdin. Other adapters receive prompts on stdin. Prompts in agy's argv
 are visible to local process inspection and subject to OS command-line length
 limits. The runner does not log argv or raw diagnostics. Agy's native conversation
 ID is saved and reused with `--conversation`; text, tools, usage and result status
@@ -179,4 +227,6 @@ OpenCode v2 currently supports only full-machine; restrictive modes fail closed.
 
 Offline: `python scripts/dev-harness-fake.py --port 3112 --data <temporary-folder> --fake-cli`
 exposes fake Claude/Codex/OpenCode/agy subprocesses, with no model calls or host CLI
-discovery. `hello`, `fail`, and `slow` exercise success, failure, and Stop.
+discovery. Fake CLIs start disconnected and use the same connect/disconnect
+routes; fake OpenCode/agy also provide offline `models` output. `hello`, `fail`,
+and `slow` exercise success, failure, and Stop.

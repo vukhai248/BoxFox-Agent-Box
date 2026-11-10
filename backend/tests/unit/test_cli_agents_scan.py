@@ -149,3 +149,42 @@ def test_version_output_is_bounded_and_strips_terminal_controls(tmp_path):
     scanner = CliScanner(commands={"claude": fake(tmp_path, "print('\\x1b[31mv1.2\\x1b[0m')\nprint('x' * 100000)")})
     row = by_id(asyncio.run(scanner.scan()))["claude"]
     assert row["version"] == "v1.2"
+
+
+def test_manual_connection_persists_and_scan_never_enables(tmp_path):
+    command = fake(tmp_path, "import sys\nassert sys.argv[1:] == ['--version']\nprint('v1')")
+    state = tmp_path / 'profile' / 'cli-agents.json'
+    async def run():
+        s = CliScanner(commands={'claude': command, 'gemini': command}, state_path=state)
+        assert not by_id(await s.scan())['claude']['enabled']
+        connected = await s.connect('claude')
+        assert connected['enabled'] and connected['status'] == 'ready'
+        assert connected['error'] is None
+        other = CliScanner(commands={'claude': command}, state_path=state)
+        assert by_id(await other.scan())['claude']['enabled']
+        assert not (await other.disconnect('claude'))['enabled']
+        assert not by_id(await s.scan())['claude']['enabled']
+        unsupported = await s.connect('gemini')
+        assert unsupported['status'] == 'unsupported' and not unsupported['enabled']
+        assert unsupported['error'] and len(unsupported['error']) <= 120
+        missing = await s.connect('codex')
+        assert missing['status'] == 'missing' and missing['error']
+        with pytest.raises(ValueError, match='CLI_AGENT_NOT_FOUND'):
+            await s.connect('unknown')
+    asyncio.run(run())
+
+
+def test_connect_reprobes_only_requested_cli_and_keeps_failed_connect_disabled(tmp_path):
+    counter = tmp_path / 'probes'
+    command = fake(tmp_path, f"from pathlib import Path\np=Path({str(counter)!r})\np.write_text(p.read_text()+'x' if p.exists() else 'x')\nprint('v1')")
+    s = CliScanner(commands={'claude': command, 'codex': command})
+    async def run():
+        assert (await s.connect('claude'))['enabled']
+        assert counter.read_text() == 'x'
+        assert (await s.connect('claude'))['enabled']
+        assert counter.read_text() == 'xx'
+        (tmp_path / 'fake.py').write_text('import sys\nprint("SECRET",file=sys.stderr)\nsys.exit(1)', encoding='utf-8')
+        row = await s.connect('claude')
+        assert not row['enabled'] and row['status'] == 'error'
+        assert row['error'] == 'Version probe failed.'
+    asyncio.run(run())

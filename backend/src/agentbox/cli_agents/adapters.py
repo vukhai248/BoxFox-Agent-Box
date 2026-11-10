@@ -131,12 +131,14 @@ class ClaudeAdapter(Adapter):
         self._serial = 0
         self._blocks: dict[int, dict] = {}
 
-    def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
         self._mode(mode)
         permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
         args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
         if model_id:
             args += ['--model', model_id]
+        if effort and effort_supported:
+            args += ['--effort', effort]
         if resume_id:
             args += ['--resume', resume_id]
         return args
@@ -195,7 +197,7 @@ class ClaudeAdapter(Adapter):
 
 
 class CodexAdapter(Adapter):
-    def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
         self._mode(mode)
         # BoxFox already asks the owner to trust the project folder; Codex's own
         # git/trust gate would refuse non-git folders. It does not widen permissions.
@@ -206,6 +208,8 @@ class CodexAdapter(Adapter):
             args += ['--sandbox', 'workspace-write' if mode == 'auto' else 'read-only', '-c', 'approval_policy="never"']
         if model_id:
             args += ['--model', model_id]
+        if effort:
+            args += ['-c', f'model_reasoning_effort="{effort}"']
         if resume_id:
             args += ['resume', resume_id]
         return args + ['-']
@@ -242,7 +246,7 @@ class AgyAdapter(Adapter):
     # different, multi-turn protocol; do not send a plain prompt through it.
     prompt_in_argv = True
 
-    def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
         self._mode(mode)
         args = ['--output-format', 'stream-json']
         if mode == 'full-machine':
@@ -250,6 +254,10 @@ class AgyAdapter(Adapter):
         else:
             args += ['--mode', 'accept-edits' if mode == 'auto' else 'plan']
         if model_id:
+            # Grouped models (see models.parse_agy) carry the level as effort: gemini-4-argon + high.
+            levels = ('low', 'medium', 'high')
+            if effort in levels and not model_id.endswith(tuple('-' + lv for lv in levels)):
+                model_id = f'{model_id}-{effort}'
             args += ['--model', model_id]
         if resume_id:
             args += ['--conversation', resume_id]
@@ -331,7 +339,7 @@ class OpenCodeAdapter(Adapter):
         # https://github.com/anomalyco/opencode/blob/v1.2.15/packages/opencode/src/config/config.ts
         return {'OPENCODE_CONFIG_CONTENT': json.dumps(config), 'OPENCODE_PERMISSION': json.dumps(permission)}
 
-    def argv(self, model_id=None, resume_id=None, mode='ask') -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
         self._mode(mode)
         if not self._v1 and mode != 'full-machine':
             raise ValueError('OpenCode runtime permission overrides are unsupported; choose Claude/Codex for restricted permissions.')
@@ -341,7 +349,7 @@ class OpenCodeAdapter(Adapter):
         else:
             args += ['--standalone', '--auto']
         if model_id:
-            args += ['--model', model_id]
+            args += ['--model', model_id.split('#', 1)[0] + '#' + effort if effort else model_id]
         if resume_id:
             args += ['--session', resume_id]
         return args

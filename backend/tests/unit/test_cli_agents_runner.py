@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agentbox.cli_agents.runner import CliAgentError, CliRunner
+from agentbox.cli_agents.settings import ConnectionSettings
 from agentbox.memory.session_store import SessionStore
 
 
@@ -18,10 +19,14 @@ def setup_runner(tmp_path, source, **limits):
                             'deadlineSeconds': 600})
 
     class Scanner:
+        settings = ConnectionSettings()
+
         async def command(self, cli):
             return [sys.executable, str(script)]
 
     runtime = SimpleNamespace(store=store, tasks={}, executor=SimpleNamespace(policy=None))
+    for cli in ('claude', 'codex', 'opencode', 'agy'):
+        Scanner.settings.set_enabled(cli, True)
     return CliRunner(runtime, scanner=Scanner(), **limits), runtime, session['id']
 
 
@@ -189,3 +194,16 @@ print(json.dumps({'event':'result','result':{'status':'SUCCESS','response':'Safe
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+def test_no_bound_project_keeps_project_required(tmp_path):
+    runner, runtime, sid = setup_runner(tmp_path, 'raise AssertionError("must not spawn")')
+    try:
+        config = runtime.store.get(sid)['config']
+        config['machineBinding']['workspace'] = None
+        runtime.store.update_config(sid, config)
+        with pytest.raises(CliAgentError) as error:
+            runner._binding(sid, config)
+        assert error.value.code == 'CLI_AGENT_PROJECT_REQUIRED' and error.value.status == 409
+    finally:
+        runtime.store.close()

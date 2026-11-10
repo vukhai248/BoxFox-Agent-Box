@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -32,13 +33,13 @@ def cli_route(body, config):
         return config['route']
     agent = config.get('agent')
     if isinstance(agent, dict) and agent.get('kind') == 'cli':
-        return {k: agent[k] for k in ('cli', 'modelId') if k in agent}
+        return {k: agent[k] for k in ('cli', 'modelId', 'effort') if k in agent}
     return None
 
 
 def validate_route(route):
-    if not isinstance(route, dict) or set(route) - {'cli', 'modelId'}:
-        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'CLI routes accept cli and optional modelId only.')
+    if not isinstance(route, dict) or set(route) - {'cli', 'modelId', 'effort'}:
+        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'CLI routes accept cli and optional modelId and effort only.')
     cli = route.get('cli')
     if cli not in ('claude', 'codex', 'opencode', 'agy'):
         raise CliAgentError('CLI_AGENT_UNSUPPORTED', 'This CLI has no execution adapter in this build.')
@@ -46,7 +47,12 @@ def validate_route(route):
     if model is not None and (not isinstance(model, str) or not model.strip() or
                               len(model) > 256 or any(ord(c) < 32 for c in model)):
         raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'modelId must be a non-empty model identifier.')
-    return {k: route[k] for k in ('cli', 'modelId') if route.get(k) is not None}
+    effort = route.get('effort')
+    if effort is not None and (not isinstance(effort, str) or not re.fullmatch(r'[a-z]{2,10}', effort)):
+        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'effort must match ^[a-z]{2,10}$.')
+    if cli == 'opencode' and effort and not model:
+        raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'Select an OpenCode model to use an effort variant.')
+    return {k: route[k] for k in ('cli', 'modelId', 'effort') if route.get(k) is not None}
 
 
 class CliRunner:
@@ -69,6 +75,8 @@ class CliRunner:
         if binding.get('mode') != 'host':
             raise CliAgentError('CLI_AGENT_UNSUPPORTED_IN_BOX', 'CLI agents currently require a Local (host) session.', 409)
         workspace = binding.get('workspace')
+        if not workspace:
+            raise CliAgentError('CLI_AGENT_PROJECT_REQUIRED', 'Select an available host project folder.', 409)
         registry = getattr(self.runtime, 'machine_registry', None)
         if registry is not None:
             try:
@@ -77,8 +85,8 @@ class CliRunner:
                     raise ValueError()
             except Exception:
                 raise CliAgentError('CLI_AGENT_PROJECT_REQUIRED', 'Select an available host project folder.', 409) from None
-        if not workspace or not Path(workspace).is_dir():
-            raise CliAgentError('CLI_AGENT_PROJECT_REQUIRED', 'Select an available host project folder.', 409)
+        if not Path(workspace).is_dir():
+            raise CliAgentError('CLI_AGENT_PROJECT_MISSING', f'Project folder not found: {workspace}. Pick the folder again.', 409)
         return str(Path(workspace).resolve())
 
     def _mode(self, sid):
@@ -120,18 +128,25 @@ class CliRunner:
                 task = self.runtime.tasks.get(sid)
                 if task is None or not task.done():
                     raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
+            scanner = self._scanner()
+            names = {'claude': 'Claude Code', 'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'Antigravity'}
+            if not scanner.settings.enabled(route['cli']):
+                raise CliAgentError('CLI_AGENT_DISABLED', f"Connect {names[route['cli']]} in Settings › CLI agents first.", 409)
             try:
-                command = await self._scanner().command(route['cli'])
+                command = await scanner.command(route['cli'])
             except ValueError:
                 raise CliAgentError('CLI_AGENT_UNAVAILABLE', 'CLI is unavailable; scan installed CLI agents again.', 409) from None
-            scanner = self._scanner()
             snapshot = await scanner.scan() if hasattr(scanner, 'scan') else {'agents': []}
             version = next((a['version'] for a in snapshot['agents'] if a['id'] == route['cli']), None)
             adapter = get_adapter(route['cli'], version=version)
             mode = self._mode(sid)
             resume = (state.get('sessions') or {}).get(route['cli'])
+            effort_supported = False
+            if route['cli'] == 'claude' and route.get('effort'):
+                effort_supported = bool((await scanner.models('claude'))['efforts'])
             try:
-                args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode)
+                args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
+                                              effort=route.get('effort'), effort_supported=effort_supported)
                 if adapter.prompt_in_argv:
                     # agy's -p takes the next argv item as its value, so attach the prompt to the
                     # flag; this also keeps flag-shaped prompt text out of the option parser.
@@ -142,6 +157,8 @@ class CliRunner:
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             # CLI discovery awaits: a normal turn could have started meanwhile.
             session = self.runtime.store.get(sid)
+            if not scanner.settings.enabled(route['cli']):
+                raise CliAgentError('CLI_AGENT_DISABLED', f"Connect {names[route['cli']]} in Settings › CLI agents first.", 409)
             if session['status'] in ('running', 'awaiting_decision'):
                 raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
             config = session['config']

@@ -5,6 +5,29 @@ import pytest
 from agentbox.cli_agents.adapters import get_adapter
 
 
+@pytest.mark.parametrize('cli', ['codex', 'opencode', 'claude', 'agy'])
+def test_effort_argv(cli):
+    adapter = get_adapter(cli, version='1.2.0')
+    args = adapter.argv(model_id='provider/model#old' if cli == 'opencode' else 'model',
+                        effort='high', effort_supported=True)
+    if cli == 'codex':
+        assert 'model_reasoning_effort="high"' in args
+    elif cli == 'opencode':
+        assert args[args.index('--model') + 1] == 'provider/model#high'
+    elif cli == 'claude':
+        assert args[args.index('--effort') + 1] == 'high'
+        assert '--effort' not in adapter.argv(effort='high', effort_supported=False)
+    else:
+        assert 'high' not in args
+
+
+@pytest.mark.parametrize('effort', ['HIGH', 'x', 'a' * 11, 'high\n', '--help', 42, ''])
+def test_invalid_effort_rejected(effort):
+    from agentbox.cli_agents.runner import validate_route, CliAgentError
+    with pytest.raises(CliAgentError, match='CLI_AGENT_ROUTE_INVALID'):
+        validate_route({'cli': 'codex', 'effort': effort})
+
+
 @pytest.mark.parametrize('cli, expected', [('claude', 'plan'), ('codex', 'read-only')])
 def test_restrictive_default_and_explicit_resume(cli, expected):
     adapter = get_adapter(cli)

@@ -116,6 +116,17 @@ def main(argv=None):
     if '--help' in args or '-h' in args:
         transport = 'final argv prompt' if cli == 'agy' else 'stdin prompt'
         print(f'{cli} fake offline coding CLI: JSONL output; {transport}; --version; --help')
+        if cli == 'claude':
+            print('  --effort <level>  Effort level (low, medium, high, xhigh, max)')
+        return 0
+    if args and args[0] == 'models' and cli in ('opencode', 'agy'):
+        if cli == 'agy':
+            print('gemini-3.8-flash-high\ngemini-4-argon-high')
+        else:
+            print('openai/gpt-6.1-sol')
+            if '--verbose' in args:
+                print(json.dumps({'reasoning': True, 'variants': {'low': {}, 'medium': {}, 'high': {}, 'xhigh': {}}}))
+            print('opencode/fake-chat')
         return 0
     # Real runners send UTF-8 bytes; don't let the console code page decode them.
     stdin = sys.stdin.buffer.read()

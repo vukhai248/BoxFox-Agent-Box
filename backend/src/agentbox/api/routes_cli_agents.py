@@ -6,12 +6,16 @@ from aiohttp import web
 
 from ..cli_agents.runner import CliRunner
 from ..cli_agents.scan import CliScanner
+from ..cli_agents.settings import ConnectionSettings
 
 
 def scanner_for(runtime):
     scanner = getattr(runtime, 'cli_scanner', None)
     if scanner is None:
         scanner = runtime.cli_scanner = CliScanner()
+    if scanner.settings.path is None:
+        from .routes_providers import provider_store
+        scanner.settings = ConnectionSettings(provider_store(runtime).directory / 'cli-agents.json')
     return scanner
 
 
@@ -31,5 +35,24 @@ def register(app, runtime):
     async def inventory(request):
         return web.json_response(await scanner_for(runtime).scan(force=request.method == 'POST'))
 
+    async def agent_action(request):
+        from .app_surface import error
+        scanner = scanner_for(runtime)
+        cli = request.match_info['cli']
+        try:
+            scanner.require(cli)
+        except ValueError:
+            return error('CLI_AGENT_NOT_FOUND', 'CLI agent not found.', 404)
+        if request.path.endswith('/models'):
+            result = await scanner.models(cli, refresh=request.query.get('refresh') == '1')
+        elif request.path.endswith('/connect'):
+            result = await scanner.connect(cli)
+        else:
+            result = await scanner.disconnect(cli)
+        return web.json_response(result)
+
     app.router.add_get('/api/agent/cli-agents', inventory)
     app.router.add_post('/api/agent/cli-agents/scan', inventory)
+    app.router.add_post('/api/agent/cli-agents/{cli}/connect', agent_action)
+    app.router.add_post('/api/agent/cli-agents/{cli}/disconnect', agent_action)
+    app.router.add_get('/api/agent/cli-agents/{cli}/models', agent_action)

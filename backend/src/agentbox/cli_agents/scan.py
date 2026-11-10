@@ -19,6 +19,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
 from .process import terminate_tree
+from .settings import ConnectionSettings
 
 
 _AGENTS = (
@@ -51,6 +52,8 @@ class CliScanner:
         cache_ttl: float = 60.0,
         search_path: str | None = None,
         npm_dirs: Sequence[Path | str] | None = None,
+        state_path: Path | str | None = None,
+        codex_config: Path | str | None = None,
     ) -> None:
         self._commands = None if commands is None else {
             key: list(value) for key, value in commands.items()
@@ -66,6 +69,48 @@ class CliScanner:
         self._cached_at = 0.0
         self._launches: dict[str, list[str]] = {}
         self._lock = asyncio.Lock()
+        self.settings = ConnectionSettings(state_path)
+        from .models import ModelCatalog
+        self._models = ModelCatalog(self, codex_config=codex_config)
+
+    @staticmethod
+    def require(cli):
+        if cli not in dict(_AGENTS):
+            raise ValueError('CLI_AGENT_NOT_FOUND')
+
+    def _view(self, row):
+        return {**row, 'enabled': self.settings.enabled(row['id'])}
+
+    def _snapshot(self):
+        result = copy.deepcopy(self._cache)
+        result['agents'] = [self._view(row) for row in result['agents']]
+        return result
+
+    async def connect(self, cli):
+        self.require(cli)
+        async with self._lock:
+            row, launch = await self._scan_one(cli, dict(_AGENTS)[cli])
+            self.settings.set_enabled(cli, row['status'] == 'ready')
+            self._launches.pop(cli, None)
+            if launch:
+                self._launches[cli] = launch
+            if self._cache is not None:
+                self._cache['agents'] = [row if a['id'] == cli else a for a in self._cache['agents']]
+            self._models.invalidate(cli)
+            return self._view(row)
+
+    async def disconnect(self, cli):
+        self.require(cli)
+        async with self._lock:
+            self.settings.set_enabled(cli, False)
+            row = next((a for a in self._cache['agents'] if a['id'] == cli), None) if self._cache else None
+            if row is None:
+                row, _ = await self._scan_one(cli, dict(_AGENTS)[cli])
+            return self._view(row)
+
+    async def models(self, cli, refresh=False):
+        self.require(cli)
+        return await self._models.get(cli, refresh=refresh)
 
     async def scan(self, force: bool = False) -> dict:
         """Return a detached cached catalog, or probe all CLIs concurrently.
@@ -76,7 +121,7 @@ class CliScanner:
         async with self._lock:
             if (not force and self._cache is not None
                     and time.monotonic() - self._cached_at < self._cache_ttl):
-                return copy.deepcopy(self._cache)
+                return self._snapshot()
             rows = await asyncio.gather(*(self._scan_one(cli, name) for cli, name in _AGENTS))
             self._launches = {row["id"]: launch for row, launch in rows if launch}
             self._cache = {
@@ -84,7 +129,7 @@ class CliScanner:
                 "scannedAt": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             }
             self._cached_at = time.monotonic()
-            return copy.deepcopy(self._cache)
+            return self._snapshot()
 
     async def command(self, cli: str) -> list[str]:
         """Resolve a supported runnable CLI to a fresh exec argv prefix.
@@ -143,26 +188,34 @@ class CliScanner:
     async def _scan_one(self, cli: str, name: str) -> tuple[dict, list[str] | None]:
         command = self._discover(cli)
         row = {"id": cli, "name": name, "path": command[0] if command else None,
-               "version": None, "supported": False, "loggedIn": None, "notes": "Not installed."}
+               "version": None, "supported": False, "loggedIn": None, "notes": "Not installed.",
+               "status": "missing", "error": "Not installed."}
         if command is None:
             return row, None
+        row['status'] = 'error'
         try:
             launch = self._resolve(cli, command)
             version = await asyncio.wait_for(self._probe(launch), timeout=self._timeout)
         except TimeoutError:
             row["notes"] = "Version probe timed out; rescan after checking the installation."
+            row['error'] = 'Version probe timed out.'
             return row, None
         except ValueError as exc:
             row["notes"] = str(exc)
+            row['error'] = 'Installation cannot be launched safely.'
             return row, None
         except (OSError, RuntimeError):
             row["notes"] = "Could not run the version probe; check the installation."
+            row['error'] = 'Could not run the version probe.'
             return row, None
         if version is None:
             row["notes"] = "Version probe failed; check the installation."
+            row['error'] = 'Version probe failed.'
             return row, None
         row["version"] = version
         row["supported"] = cli in _SUPPORTED
+        row['status'] = 'ready' if row['supported'] else 'unsupported'
+        row['error'] = None if row['supported'] else 'An execution adapter is not available yet.'
         row["notes"] = ("Login status is unknown; authentication is managed by the CLI."
                         if row["supported"] else "Detected; an execution adapter is not available yet.")
         if cli == "opencode":

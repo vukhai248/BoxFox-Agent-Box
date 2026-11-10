@@ -579,7 +579,7 @@ def build(data: Path, box_up=True, model=None, box_delay=1.0, docker_running=Tru
     fake_command = str((ROOT / 'scripts' / 'fake-coding-cli.py').resolve())
     commands = {cli: [sys.executable, fake_command, cli]
                 for cli in ('claude', 'codex', 'opencode', 'agy')} if fake_cli else {}
-    runtime.cli_scanner = CliScanner(commands=commands)
+    runtime.cli_scanner = CliScanner(commands=commands, state_path=profile / 'cli-agents.json')
     return create_app(runtime), runtime
 
 

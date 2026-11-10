@@ -66,6 +66,14 @@ def test_fake_agy_flag_shaped_prompt_is_data(prompt):
     assert events[-1]['result']['response'].endswith('You said: ' + prompt)
 
 
+@pytest.mark.parametrize('cli', ['opencode', 'agy'])
+def test_fake_models_subcommand_needs_no_prompt(cli):
+    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')), cli, 'models'],
+                            input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 0
+    assert (b'openai/gpt-6.1-sol' if cli == 'opencode' else b'gemini-3.8-flash-high') in result.stdout
+
+
 def run_cli_harness(tmp_path, scenario, fake_cli=True):
     from aiohttp import ClientSession
     from aiohttp.test_utils import TestServer
@@ -124,6 +132,7 @@ def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
     from app_api_helpers import wait_idle
 
     async def scenario(client, runtime):
+        await api(client, 'POST', f'/api/agent/cli-agents/{cli}/connect')
         status, created = await api(client, 'POST', '/api/agent/sessions', {
             'skills': [], 'agent': {'kind': 'cli', 'cli': cli}})
         assert status == 201
@@ -162,6 +171,7 @@ def test_cli_api_failure_and_stop_leave_session_quiescent(tmp_path, cli):
     from app_api_helpers import wait_idle
 
     async def scenario(client, runtime):
+        await api(client, 'POST', f'/api/agent/cli-agents/{cli}/connect')
         _, created = await api(client, 'POST', '/api/agent/sessions', {
             'skills': [], 'agent': {'kind': 'cli', 'cli': cli}})
         sid = created['id']

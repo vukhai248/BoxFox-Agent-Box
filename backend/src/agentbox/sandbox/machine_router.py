@@ -76,7 +76,8 @@ class MachineRegistry:
                 # Chế độ của TIẾN TRÌNH, khác `mode` (lựa chọn của người dùng). Giao diện dùng nó để
                 # không mời chuyển sang Docker khi bản này không có box nào (xem `update`).
                 'processMode': self.process_mode,
-                'projects': [{key: p[key] for key in ('id', 'path', 'name')} for p in
+                'projects': [{**{key: p[key] for key in ('id', 'path', 'name')},
+                              'exists': Path(p['path']).is_dir()} for p in
                              self.db.execute('SELECT * FROM web_machine_projects ORDER BY name,path')]}
 
     def active_project(self):
