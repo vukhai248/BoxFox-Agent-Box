@@ -117,7 +117,22 @@ def main(argv=None):
         transport = 'final argv prompt' if cli == 'agy' else 'stdin prompt'
         print(f'{cli} fake offline coding CLI: JSONL output; {transport}; --version; --help')
         if cli == 'claude':
+            print('  --model <alias>  Model alias (fable, opus, sonnet, haiku)')
             print('  --effort <level>  Effort level (low, medium, high, xhigh, max)')
+        return 0
+    if cli == 'codex' and args == ['debug', 'models']:
+        emit({'models': [
+            {'slug': 'gpt-6.1-sol', 'display_name': 'GPT-6.1-Sol',
+             'description': 'Latest workhorse model for coding and everyday work.',
+             'default_reasoning_level': 'low', 'visibility': 'list',
+             'supported_reasoning_levels': [{'effort': effort, 'description': effort.title()}
+                                             for effort in ('low', 'medium', 'high', 'xhigh', 'max', 'ultra')]},
+            {'slug': 'gpt-6-luna', 'display_name': 'GPT-6-Luna',
+             'description': 'Fast and affordable model for easier tasks.',
+             'default_reasoning_level': 'medium', 'visibility': 'list',
+             'supported_reasoning_levels': [{'effort': effort, 'description': effort.title()}
+                                             for effort in ('low', 'medium', 'high', 'xhigh', 'max')]},
+            {'slug': 'codex-auto-review', 'display_name': 'Codex Auto Review', 'visibility': 'hide'}]})
         return 0
     if args and args[0] == 'models' and cli in ('opencode', 'agy'):
         if cli == 'agy':

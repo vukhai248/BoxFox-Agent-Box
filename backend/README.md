@@ -171,19 +171,32 @@ cached per CLI in memory; `?refresh=1` refreshes the entry. Discovery has a
 15-second deadline and never prompts a model. Example response:
 
 ```json
-{"models":[{"id":"gpt-6.1-sol","label":"gpt-6.1-sol","efforts":["low","medium","high","xhigh"]}],"efforts":["low","medium","high","xhigh"],"defaultModel":"gpt-6.1-sol","source":"static"}
+{"models":[{"id":"gpt-6.1-sol","label":"GPT-6.1-Sol","efforts":["low","medium","high","xhigh","max","ultra"],"defaultEffort":"low","description":"Latest workhorse model for coding and everyday work."}],"efforts":["low","medium","high","xhigh","max","ultra"],"defaultModel":"gpt-6.1-sol","source":"cli"}
 ```
 
 `defaultModel` is null when unknown; `source` is `cli` or `static`. The top-level
-`efforts` is the union of the models' efforts. OpenCode reads `models --verbose`
+`efforts` is the union of the models' efforts, preserving first-seen order.
+Model rows keep `id`, `label`, and `efforts`, and may include `defaultEffort`
+and `description` (at most 140 characters). OpenCode rows also include `group`
+(the provider prefix), a `label` without that prefix, and `free: true` for IDs
+ending in `-free`; IDs retain the prefix for execution.
+OpenCode reads `models --verbose`
 variants, falling back to `models` and low/medium/high hints for recognizable
 reasoning models (other models have no effort choices). Agy reads `agy models`
-and returns no efforts because its model IDs include the level. Codex lists
-`gpt-6.1-sol`, `gpt-6.1`, `gpt-6.1-mini`, plus the top-level `model` key from
-`~/.codex/config.toml` when present; only that setting is interpreted. Claude
-lists `opus`, `sonnet`, `haiku` with labels `Claude Opus`, `Claude Sonnet`,
-`Claude Haiku`; efforts come from `claude --help` when `--effort` is supported.
-Metadata command failures return HTTP 409 `CLI_AGENT_UNAVAILABLE`; timeouts
+and groups IDs ending in `-low`, `-medium`, or `-high` into one model with those
+efforts. Codex reads offline `codex debug models` JSON, keeping only entries
+with `visibility: "list"` in catalog order. It uses each entry's slug, display
+name, supported efforts (including `max` and `ultra`), default reasoning level,
+and short description. `defaultModel` is the top-level `model` from
+`~/.codex/config.toml` if listed, otherwise the first listed model (or null for
+an empty catalog); only that config setting is interpreted. On command or
+catalog read failure, Codex retains the static `gpt-6.1-sol`, `gpt-6.1`,
+`gpt-6.1-mini` list plus the configured model, with `source: "static"`.
+Successful catalog reads use `source: "cli"`. Claude lists `fable`, `opus`,
+`sonnet`, `haiku` with labels `Claude Fable`, `Claude Opus`, `Claude Sonnet`,
+`Claude Haiku` and `source: "static"`; efforts come from `claude --help` when
+`--effort` is supported. Other metadata command failures return HTTP 409
+`CLI_AGENT_UNAVAILABLE`; discovery timeouts
 return HTTP 504 `CLI_AGENT_MODELS_TIMEOUT` without raw CLI diagnostics.
 
 Create a Local session with `agent: {"kind":"cli","cli":"codex","modelId":"gpt-6.1-sol","effort":"high"}`
@@ -228,5 +241,6 @@ OpenCode v2 currently supports only full-machine; restrictive modes fail closed.
 Offline: `python scripts/dev-harness-fake.py --port 3112 --data <temporary-folder> --fake-cli`
 exposes fake Claude/Codex/OpenCode/agy subprocesses, with no model calls or host CLI
 discovery. Fake CLIs start disconnected and use the same connect/disconnect
-routes; fake OpenCode/agy also provide offline `models` output. `hello`, `fail`,
+routes; fake Codex provides offline `debug models` JSON, and fake OpenCode/agy
+provide offline `models` output. `hello`, `fail`,
 and `slow` exercise success, failure, and Stop.

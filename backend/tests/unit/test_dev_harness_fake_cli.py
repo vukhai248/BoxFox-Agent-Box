@@ -74,6 +74,17 @@ def test_fake_models_subcommand_needs_no_prompt(cli):
     assert (b'openai/gpt-6.1-sol' if cli == 'opencode' else b'gemini-3.8-flash-high') in result.stdout
 
 
+def test_fake_codex_debug_models_needs_no_prompt():
+    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')),
+                             'codex', 'debug', 'models'], input=b'', capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    catalog = json.loads(result.stdout)
+    assert catalog['models'][0]['slug'] == 'gpt-6.1-sol'
+    assert catalog['models'][0]['default_reasoning_level'] == 'low'
+    assert catalog['models'][0]['visibility'] == 'list'
+    assert 'ultra' in [e['effort'] for e in catalog['models'][0]['supported_reasoning_levels']]
+
+
 def run_cli_harness(tmp_path, scenario, fake_cli=True):
     from aiohttp import ClientSession
     from aiohttp.test_utils import TestServer

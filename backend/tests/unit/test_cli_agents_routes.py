@@ -95,6 +95,16 @@ def test_connection_models_disabled_turn_and_deleted_project(tmp_path):
         assert status == 200 and connected['enabled'] and connected['status'] == 'ready'
         status, models = await request('GET', 'cli-agents/opencode/models?refresh=1')
         assert status == 200 and models['source'] == 'cli' and models['models']
+        assert models['models'][0]['group'] == 'openai'
+        assert models['models'][0]['label'] == 'gpt-6.1-sol'
+        status, models = await request('GET', 'cli-agents/codex/models')
+        assert status == 200 and models['source'] == 'cli'
+        assert models['models'][0]['defaultEffort'] == 'low'
+        assert models['models'][0]['description']
+        assert models['defaultModel'] in [row['id'] for row in models['models']]
+        status, models = await request('GET', 'cli-agents/claude/models')
+        assert status == 200 and models['source'] == 'static'
+        assert [row['id'] for row in models['models']] == ['fable', 'opus', 'sonnet', 'haiku']
         status, models = await request('GET', 'cli-agents/agy/models')
         assert status == 200 and models['models'] and models['efforts'] == ['high']
         status, _ = await request('POST', f'sessions/{sid}/turns', {'prompt': 'offline'})

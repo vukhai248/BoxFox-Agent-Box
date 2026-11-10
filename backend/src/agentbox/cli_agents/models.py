@@ -23,6 +23,35 @@ def _fallback_efforts(model):
         model, re.I) else []
 
 
+def parse_codex(output):
+    """Parse the offline `codex debug models` catalog in its published order."""
+    catalog = json.loads(output)
+    if not isinstance(catalog, dict) or not isinstance(catalog.get('models'), list):
+        raise ValueError('Invalid Codex model catalog')
+    rows = []
+    for model in catalog['models']:
+        if not isinstance(model, dict) or model.get('visibility') != 'list':
+            continue
+        mid = model.get('slug')
+        if not isinstance(mid, str) or not mid.strip():
+            continue
+        label = model.get('display_name')
+        levels = model.get('supported_reasoning_levels')
+        efforts = [level['effort'] for level in levels
+                   if isinstance(level, dict) and isinstance(level.get('effort'), str)
+                   and _EFFORT.fullmatch(level['effort'])] if isinstance(levels, list) else []
+        row = {'id': mid, 'label': label if isinstance(label, str) and label else mid,
+               'efforts': efforts}
+        default = model.get('default_reasoning_level')
+        if isinstance(default, str) and _EFFORT.fullmatch(default):
+            row['defaultEffort'] = default
+        description = model.get('description')
+        if isinstance(description, str):
+            row['description'] = description[:140]
+        rows.append(row)
+    return rows
+
+
 def parse_opencode(output):
     """V1 verbose output is an ID line followed by a pretty-printed JSON object.
 
@@ -62,7 +91,10 @@ def parse_opencode(output):
                     declared = reasoning.get('effort', []) if reasoning.get('supported') else []
                     efforts = [e for e in declared if isinstance(e, str) and _EFFORT.fullmatch(e)
                                and e != 'default'] if isinstance(declared, list) else []
-        row = rows.setdefault(mid, {'id': mid, 'label': mid, 'efforts': efforts})
+        provider, label = mid.split('/', 1)
+        row = rows.setdefault(mid, {'id': mid, 'label': label, 'group': provider, 'efforts': efforts})
+        if mid.endswith('-free'):
+            row['free'] = True
         if variant and variant not in row['efforts']:
             row['efforts'].append(variant)
     return list(rows.values())
@@ -164,15 +196,23 @@ class ModelCatalog:
 
     async def _load(self, cli):
         default = None
+        source = 'cli'
         if cli == 'codex':
             default = codex_model(self.codex_config)
-            ids = list(dict.fromkeys(['gpt-6.1-sol', 'gpt-6.1', 'gpt-6.1-mini'] + ([default] if default else [])))
-            efforts = ['low', 'medium', 'high', 'xhigh']
-            rows = [{'id': mid, 'label': mid, 'efforts': list(efforts)} for mid in ids]
+            try:
+                rows = parse_codex(await self._output(cli, ['debug', 'models']))
+            except (OSError, ValueError):
+                source = 'static'
+                ids = list(dict.fromkeys(['gpt-6.1-sol', 'gpt-6.1', 'gpt-6.1-mini'] + ([default] if default else [])))
+                efforts = ['low', 'medium', 'high', 'xhigh']
+                rows = [{'id': mid, 'label': mid, 'efforts': list(efforts)} for mid in ids]
+            if default not in [row['id'] for row in rows]:
+                default = rows[0]['id'] if rows else None
         elif cli == 'claude':
+            source = 'static'
             efforts = claude_efforts(await self._output(cli, ['--help']))
             rows = [{'id': mid, 'label': 'Claude ' + mid.title(), 'efforts': list(efforts)}
-                    for mid in ('opus', 'sonnet', 'haiku')]
+                    for mid in ('fable', 'opus', 'sonnet', 'haiku')]
         elif cli == 'opencode':
             try:
                 output = await self._output(cli, ['models', '--verbose'])
@@ -184,7 +224,7 @@ class ModelCatalog:
         else:
             raise CliAgentError('CLI_AGENT_UNSUPPORTED', 'This CLI has no execution adapter in this build.', 409)
         return {'models': rows, 'efforts': list(dict.fromkeys(e for row in rows for e in row['efforts'])),
-                'defaultModel': default, 'source': 'static' if cli in ('codex', 'claude') else 'cli'}
+                'defaultModel': default, 'source': source}
 
     async def get(self, cli, *, refresh=False):
         async def cached_load():
