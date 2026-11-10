@@ -260,6 +260,7 @@ All PR routes use the normal harness authentication boundary:
 |---|---|---|
 | GET | `/api/agent/sessions/{sid}/pr` | Record plus boolean `mode`, `ghAvailable` and `authenticated` (capabilities cached for 60 seconds) |
 | POST | `/api/agent/sessions/{sid}/pr/ship` | Updated record |
+| POST | `/api/agent/sessions/{sid}/pr/describe` | `{title, body, templateSource, generated, warnings}`; request `{title?, template?}` |
 | POST | `/api/agent/sessions/{sid}/pr/refresh` | Record with current GitHub state/checks; no request body needed |
 | PUT | `/api/agent/sessions/{sid}/pr/mode` | `{ "mode": true }` (or false) |
 | PUT | `/api/agent/sessions/{sid}/pr/review-settings` | `{ "reviewer": {"cli":"claude","modelId":"sonnet","effort":"high"}, "autoReview":true, "autoFix":false }` |
@@ -365,7 +366,36 @@ Ship accepts a JSON object (every field is optional):
 }
 ```
 
-`template` is an alias for `body`; `body` wins when both are supplied. Defaults are base `main`,
+`template` supplies the settings description template; `body` supplies an already edited description.
+Without `body`, manual and automatic ships run `describe`. Template precedence is the repository's
+`.github/pull_request_template.md`, alphabetically first `.github/PULL_REQUEST_TEMPLATE/*.md`,
+`docs/pull_request_template.md`, root `pull_request_template.md`, then settings, then the BoxFox default.
+`templateSource` is `repo:<relative path>`, `settings`, or `default`. The last supplied settings template
+is retained in session `prOptions.template` for later automatic ships.
+
+Describe prepares/reuses the isolated task worktree without committing, pushing or changing PR state.
+It uses the worktree diff versus the base merge point (including pending tracked changes and bounded text
+patches for untracked files), the task title, and completed terminal tool events with explicit exit codes. It runs one fresh
+read-only CLI call through the review runner: the configured reviewer CLI, otherwise the author CLI.
+Unavailable CLIs, failed calls and malformed replies return `generated:false`, a nonempty deterministic
+description with changed files and actual commands, and a generic warning. No terminal output is sent.
+Testing sections are built from event evidence with pass/fail and exit codes; empty sections are omitted.
+Repository headings and manual checkboxes are retained. Titles are imperative and at most 72 characters;
+conventional prefixes are used only when most recent base-branch titles use that style.
+
+Bodies use `<!-- boxfox:start -->` / `<!-- boxfox:end -->` and end with
+`Opened by BoxFox · task "…" · author … · review …`. Later ships read the current body with
+`gh pr view --json number,url,body` and refresh only that block via `gh pr edit <number> --body-file`.
+Owner text outside the block is preserved exactly. Missing or ambiguous markers disable body updates.
+Descriptions redact credentials, common token formats and home paths, and exclude dotenv patches and
+terminal output. PR-mode turn instructions reserve shipping for BoxFox. Claude uses
+`--disallowedTools "Bash(git push:*)" "Bash(gh pr:*)"`; OpenCode v1 retains shell deny rules even in
+full-machine mode. Installed Codex/agy and OpenCode v2 help expose no verified per-command deny override;
+they receive the same turn notice, with their existing permission policy retained. OpenCode v2 remains
+unsupported for read-only generation, just as for reviews. Fake harness descriptions use deterministic
+data without invoking host git, GitHub, or models.
+
+Defaults are base `main`,
 prefix `boxfox/`, draft `true`, title from the session or `Task changes`, and commit message from
 the title. Settings are supplied by the app, rather than read from a backend settings file.
 An existing open PR keeps its base, branch and draft status. Subsequent ships commit changes

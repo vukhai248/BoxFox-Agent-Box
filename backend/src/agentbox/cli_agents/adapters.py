@@ -48,7 +48,7 @@ class Adapter:
         self._ended: set[str] = set()
         self._usage_parts: set[str] = set()
 
-    def env(self, mode: str = 'ask') -> dict[str, str]:
+    def env(self, mode: str = 'ask', *, pr_mode=False) -> dict[str, str]:
         self._mode(mode)
         return {}
 
@@ -131,7 +131,7 @@ class ClaudeAdapter(Adapter):
         self._serial = 0
         self._blocks: dict[int, dict] = {}
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
         self._mode(mode)
         permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
         args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
@@ -141,6 +141,8 @@ class ClaudeAdapter(Adapter):
             args += ['--effort', effort]
         if resume_id:
             args += ['--resume', resume_id]
+        if pr_mode:
+            args += ['--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr:*)']
         return args
 
     def feed(self, event: dict) -> list[Event]:
@@ -180,7 +182,12 @@ class ClaudeAdapter(Adapter):
                     events += self._tool(block.get('id', ''), block.get('name', 'tool'), block.get('input', {}))
                 elif kind == 'user' and block_type == 'tool_result':
                     tool_id = block.get('tool_use_id', '')
-                    events += self._tool(tool_id, self._tools.get(tool_id, 'tool'), {}, block.get('content'), ended=True)
+                    result = block.get('content')
+                    metadata = _obj(event.get('tool_use_result'))
+                    code = metadata.get('exitCode', metadata.get('exit_code'))
+                    if type(code) is int:
+                        result = {'output': result, 'exit_code': code}
+                    events += self._tool(tool_id, self._tools.get(tool_id, 'tool'), {}, result, ended=True)
             return events
         elif kind == 'result':
             self._session(event.get('session_id'))
@@ -197,7 +204,7 @@ class ClaudeAdapter(Adapter):
 
 
 class CodexAdapter(Adapter):
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
         self._mode(mode)
         # BoxFox already asks the owner to trust the project folder; Codex's own
         # git/trust gate would refuse non-git folders. It does not widen permissions.
@@ -246,7 +253,7 @@ class AgyAdapter(Adapter):
     # different, multi-turn protocol; do not send a plain prompt through it.
     prompt_in_argv = True
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
         self._mode(mode)
         args = ['--output-format', 'stream-json']
         if mode == 'full-machine':
@@ -317,7 +324,7 @@ class OpenCodeAdapter(Adapter):
         # OpenCode v2 `run --format json` emits no step_finish; see runner.
         self.completes_on_clean_exit = not self._v1
 
-    def env(self, mode: str = 'ask') -> dict[str, str]:
+    def env(self, mode: str = 'ask', *, pr_mode=False) -> dict[str, str]:
         self._mode(mode)
         if not self._v1:
             if mode != 'full-machine':
@@ -333,13 +340,15 @@ class OpenCodeAdapter(Adapter):
             'bash': 'deny', 'external_directory': 'deny',
             'task': 'deny', 'skill': 'deny', 'question': 'deny',
         }
+        if pr_mode and mode == 'full-machine':
+            permission['bash'] = {'*': 'allow', 'git push*': 'deny', 'gh pr*': 'deny'}
         config = {'agent': {self._agent: {'mode': 'primary', 'permission': permission}}}
         # V1 source config.ts loads inline content after project configs and
         # OPENCODE_PERMISSION after managed config. Agent rules are applied last.
         # https://github.com/anomalyco/opencode/blob/v1.2.15/packages/opencode/src/config/config.ts
         return {'OPENCODE_CONFIG_CONTENT': json.dumps(config), 'OPENCODE_PERMISSION': json.dumps(permission)}
 
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False) -> list[str]:
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False) -> list[str]:
         self._mode(mode)
         if not self._v1 and mode != 'full-machine':
             raise ValueError('OpenCode runtime permission overrides are unsupported; choose Claude/Codex for restricted permissions.')
@@ -364,7 +373,11 @@ class OpenCodeAdapter(Adapter):
             return self._text(str(part.get('id', kind)), part.get('text'), thought=kind == 'reasoning')
         if kind == 'tool_use':
             state = _obj(part.get('state'))
-            return self._tool(str(part.get('callID') or part.get('id') or ''), part.get('tool', 'tool'), state.get('input', {}), state.get('output', state.get('error')), ended=state.get('status') in ('completed', 'error'))
+            result = state.get('output', state.get('error'))
+            code = _obj(state.get('metadata')).get('exit')
+            if type(code) is int:
+                result = {'output': result, 'exit_code': code}
+            return self._tool(str(part.get('callID') or part.get('id') or ''), part.get('tool', 'tool'), state.get('input', {}), result, ended=state.get('status') in ('completed', 'error'))
         if kind == 'step_finish':
             if part.get('reason') in ('stop', 'end_turn'):
                 self.completed = not self.failed

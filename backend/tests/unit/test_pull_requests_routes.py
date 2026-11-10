@@ -1,6 +1,25 @@
 from app_api_helpers import ADMIN, run_fake
 
 
+def test_describe_route_validation_and_fake_fallback(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        path = f'/api/agent/sessions/{sid}/pr/describe'
+        assert (await client.post(path, json={})).status == 403
+        response = await client.post(path, json={'title': 'Fix the task', 'template': '## Summary\n## Testing'}, headers=ADMIN)
+        assert response.status == 200, await response.text()
+        doc = await response.json()
+        assert set(doc) == {'title', 'body', 'templateSource', 'generated', 'warnings'}
+        assert doc['templateSource'] == 'settings' and not doc['generated']
+        assert '## Testing' not in doc['body'] and doc['title'] == 'Fix the task'
+        for payload in ([], {'title': ''}, {'template': 42}, {'unknown': True}):
+            response = await client.post(path, json=payload, headers=ADMIN)
+            assert response.status == 400
+        assert (await client.post(path, data='{bad', headers=ADMIN)).status == 400
+        assert (await client.post('/api/agent/sessions/missing/pr/describe', json={}, headers=ADMIN)).status == 404
+    run_fake(tmp_path, scenario)
+
+
 def test_fake_pr_routes_and_closed_choices(tmp_path):
     async def scenario(client, runtime):
         sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']

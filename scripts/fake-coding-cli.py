@@ -163,6 +163,11 @@ def main(argv=None):
     thought = 'Thinking about the offline request.'
     answer = f'Hello from fake {cli}. You said: {prompt}'
     review = prompt.startswith('BOXFOX_PR_REVIEW') or prompt == 'review'
+    describe = prompt.startswith('BOXFOX_PR_DESCRIBE')
+    if describe:
+        fail = slow = False
+        answer = json.dumps({'sections': {'Summary': 'Update the offline task.',
+                                          'Changes': '- Update fake-task.txt.'}})
     if review:
         fail = slow = False
         answer = json.dumps({'findings': [{'file': 'fake-task.txt', 'line': 1, 'severity': 'high',
@@ -190,9 +195,10 @@ def main(argv=None):
         print(message, file=sys.stderr, flush=True)
         return 1
     # Opt-in PR fixture: only the harness runner enables this inside its isolated tree.
-    if (not review and os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd())
+    if (not review and not describe and os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd())
             and (re.search(r'\bedit\b', prompt, re.I) or prompt.startswith('Fix these high-confidence'))):
-        (Path.cwd() / 'fake-task.txt').write_text(prompt + '\n', encoding='utf-8')
+        task_prompt = prompt.split('\n\nBoxFox PR mode:')[0]
+        (Path.cwd() / 'fake-task.txt').write_text(task_prompt + '\n', encoding='utf-8')
     usage = {'input_tokens': 21, 'output_tokens': 13}
     if cli == 'claude':
         emit({'type': 'result', 'subtype': 'success', 'session_id': session, 'is_error': False,

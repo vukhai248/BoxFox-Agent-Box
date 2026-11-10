@@ -526,9 +526,10 @@ def fake_box_controller(monitor, delay=1.0, daemon=True):
 
 
 from agentbox.pull_requests.reviews import ReviewMixin
+from agentbox.pull_requests.descriptions import DescriptionMixin, replace_block, safe_path
 
 
-class FakePullRequests(ReviewMixin):
+class FakePullRequests(DescriptionMixin, ReviewMixin):
     """In-memory PR API for app work: never invokes host git or gh."""
 
     def __init__(self, runtime, profile):
@@ -555,6 +556,42 @@ class FakePullRequests(ReviewMixin):
     async def _review_prompt(self, pr, doc):
         return self._format_review_prompt(doc['range'], 'fake-task.txt', '+offline fake change')
 
+    async def _description_context(self, record):
+        wt = Path(record['worktree'])
+        files = [p.relative_to(wt).as_posix() for p in sorted(wt.rglob('*'))
+                 if p.is_file() and not p.is_symlink() and safe_path(p.relative_to(wt).as_posix())]
+        return files, '+offline fake change' if files else '', ''
+
+    async def _description_record(self, sid):
+        from agentbox.api.app_surface import binding_of
+        from agentbox.pull_requests import PrError
+        session = self.session(sid)
+        binding = binding_of(self.runtime, sid, session['config'])
+        workspace = binding.get('workspace')
+        if binding.get('mode') != 'host' or not workspace or not Path(workspace).is_dir():
+            raise PrError('PROJECT_MISSING', 'Select an existing host project folder.', 409)
+        if sid not in self.records:
+            record = self._record(sid, session['config'].get('prOptions') or {}, workspace, session)
+            record.update(number=None, url=None, state='none', headSha=None)
+            self.records[sid] = record
+        record = self.records[sid]
+        Path(record['worktree']).mkdir(parents=True, exist_ok=True)
+        return record
+
+    async def _description_cli(self, sid):
+        from agentbox.pull_requests import PrError
+        raise PrError('REVIEWER_UNAVAILABLE', 'Offline harness uses deterministic descriptions.')
+
+    async def _fake_description(self, sid, record, body):
+        draft = await self._ship_description(sid, record, body)
+        old = record.get('body')
+        if old is None:
+            record.update(title=draft['title'], body=draft['body'])
+        else:
+            refreshed = replace_block(old, draft['body'])
+            if refreshed is not None:
+                record['body'] = refreshed
+
     async def _publish_comment(self, pr, body):
         self.comments.append({'number': pr['number'], 'body': body})
 
@@ -577,6 +614,8 @@ class FakePullRequests(ReviewMixin):
 
     async def ensure(self, sid, body=None):
         async with self.locks.setdefault(sid, asyncio.Lock()):
+            from agentbox.pull_requests.service import options
+            self._remember_template(sid, options({} if body is None else body))
             result = await self._ensure(sid, body)
         await self.auto_review(sid)
         return result
@@ -631,14 +670,18 @@ class FakePullRequests(ReviewMixin):
             raise PrError('PR_CLOSED', 'The owner closed this PR. Choose reopen or newPr to continue.', 409)
         if old and (old['state'] == 'open' or (old['state'] == 'closed' and body.get('reopen'))):
             old.update(state='open', updatedAt=time.time())
+            await self._fake_description(sid, old, body)
             return dict(old)
         if old and old['state'] == 'none':
             self.number += 1
             old.update(number=self.number, url=f'https://example.invalid/boxfox/fake/pull/{self.number}',
                        state='open', updatedAt=time.time())
+            await self._fake_description(sid, old, body)
             return dict(old)
         self.number += 1
         record = self._record(sid, body, workspace, session)
+        Path(record['worktree']).mkdir(parents=True, exist_ok=True)
+        await self._fake_description(sid, record, body)
         self.records[sid] = record
         return dict(record)
 

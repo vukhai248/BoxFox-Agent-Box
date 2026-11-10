@@ -5,6 +5,33 @@ import pytest
 from agentbox.cli_agents.adapters import get_adapter
 
 
+def test_claude_pr_mode_denies_shipping_without_changing_other_permissions():
+    adapter = get_adapter('claude')
+    args = adapter.argv(mode='auto', pr_mode=True)
+    assert 'acceptEdits' in args
+    assert args[args.index('--disallowedTools') + 1:] == ['Bash(git push:*)', 'Bash(gh pr:*)']
+    assert '--disallowedTools' not in adapter.argv(mode='auto')
+
+
+def test_opencode_v1_pr_mode_denies_shipping_in_full_machine():
+    permission = json.loads(get_adapter('opencode', version='1.2.15').env('full-machine', pr_mode=True)['OPENCODE_PERMISSION'])
+    assert permission['bash']['git push*'] == 'deny'
+    assert permission['bash']['gh pr*'] == 'deny'
+
+
+def test_terminal_exit_metadata_survives_cli_adapters():
+    claude = get_adapter('claude')
+    claude.feed({'type': 'assistant', 'message': {'content': [
+        {'type': 'tool_use', 'id': 'bash', 'name': 'Bash', 'input': {'command': 'pytest'}}]}})
+    result = claude.feed({'type': 'user', 'tool_use_result': {'exitCode': 1}, 'message': {'content': [
+        {'type': 'tool_result', 'tool_use_id': 'bash', 'content': 'failed'}]}})
+    assert result[0][1]['result']['exit_code'] == 1
+    opencode = get_adapter('opencode', version='1.2.15')
+    events = opencode.feed({'type': 'tool_use', 'part': {'callID': 'bash', 'tool': 'bash',
+        'state': {'input': {'command': 'pytest'}, 'output': 'ok', 'status': 'completed', 'metadata': {'exit': 0}}}})
+    assert events[-1][1]['result']['exit_code'] == 0
+
+
 @pytest.mark.parametrize('cli', ['codex', 'opencode', 'claude', 'agy'])
 def test_effort_argv(cli):
     adapter = get_adapter(cli, version='1.2.0')

@@ -7,7 +7,6 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import tempfile
 import uuid
 
 from . import PrError
@@ -15,6 +14,7 @@ from . import git
 from .gh import Gh
 from .store import PrStore
 from .reviews import ReviewMixin
+from .descriptions import DescriptionMixin
 
 FIELDS = 'number,state,isDraft,mergedAt,headRefOid,url,title,statusCheckRollup'
 
@@ -72,7 +72,7 @@ def set_mode(runtime, sid, body):
     return {'mode': config['prMode']}
 
 
-class PullRequestService(ReviewMixin):
+class PullRequestService(DescriptionMixin, ReviewMixin):
     def __init__(self, runtime):
         self.runtime = runtime
         self.profile = Path(runtime.store.path).resolve().parent
@@ -314,6 +314,7 @@ class PullRequestService(ReviewMixin):
     async def _ensure(self, sid, body=None):
         body = options({} if body is None else body)
         async with self.locks.setdefault(sid, asyncio.Lock()):
+            self._remember_template(sid, body)
             project = self._project(sid)
             root = await git.run(project, 'rev-parse', '--show-toplevel', code='NOT_A_GIT_REPO',
                                  message='The selected project is not a Git repository.')
@@ -360,6 +361,7 @@ class PullRequestService(ReviewMixin):
                 await self.gh.run(wt, 'pr', 'reopen', str(record['number']))
                 record = {**record, 'state': 'open'}
             if record['number'] and record['state'] == 'open':
+                await self._refresh_description(sid, {**record, 'headSha': head}, body)
                 return self.store.put({**record, 'headSha': head,
                                        'checks': record['checks'] if head == record['headSha'] else []})
             record = self.store.put({**record, 'draft': body.get('draft', record['draft']),
@@ -368,20 +370,14 @@ class PullRequestService(ReviewMixin):
             if not existing:
                 # The body is a file so multiline Markdown, quotes and shell metacharacters
                 # remain literal, and Windows command-line length limits do not truncate it.
-                title = body.get('title') or record['title']
-                content = body.get('body', body.get('template', ''))
-                fd, filename = tempfile.mkstemp(prefix='pr-body-', suffix='.md', dir=self.profile)
-                try:
-                    with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
-                        stream.write(content)
-                    args = ['pr', 'create', '--title', title, '--body-file', filename,
-                            '--head', record['branch'], '--base', record['base']]
-                    if record['draft']:
-                        args.append('--draft')
-                    await self.gh.run(wt, *args)
-                finally:
-                    Path(filename).unlink(missing_ok=True)
+                description = await self._ship_description(sid, {**record, 'headSha': head}, body)
+                record['title'] = description['title']
+                args = ['pr', 'create', '--title', description['title'],
+                        '--head', record['branch'], '--base', record['base']]
+                if record['draft']:
+                    args.append('--draft')
+                await self._body_file(wt, args, description['body'])
                 existing = await self.gh.view(wt, record['branch'])
             record = self.store.put({**record, 'number': existing['number'], 'url': existing['url'],
-                                     'title': body.get('title') or record['title'], 'state': 'open', 'headSha': head})
+                                     'title': record['title'], 'state': 'open', 'headSha': head})
             return await self._refresh(record)

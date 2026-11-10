@@ -163,12 +163,17 @@ class CliRunner:
                 resume = None
             try:
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
-                                              effort=route.get('effort'), effort_supported=effort_supported)
+                                              effort=route.get('effort'), effort_supported=effort_supported,
+                                              pr_mode=bool(config.get('prMode')))
+                turn_prompt = prompt
+                if config.get('prMode'):
+                    from ..pull_requests.descriptions import NOTICE
+                    turn_prompt += '\n\n' + NOTICE
                 if adapter.prompt_in_argv:
                     # Attach flag-shaped prompt text as the value of agy's -p option.
-                    args += [f'-p={prompt}']
+                    args += [f'-p={turn_prompt}']
                 env = dict(os.environ)
-                env.update(adapter.env(mode))
+                env.update(adapter.env(mode, pr_mode=bool(config.get('prMode'))))
             except ValueError:
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             config['route'] = route
@@ -183,7 +188,8 @@ class CliRunner:
             self.runtime.store.emit(sid, 'turn_start', {'turnId': turn, 'step': 1, 'route': route,
                                                       'cli': route['cli'], 'permissionMode': mode})
             task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn,
-                                                {**config, '_prAutoFixTurn': _pr_auto_fix}))
+                                                {**config, '_prAutoFixTurn': _pr_auto_fix,
+                                                 '_cliTurnPrompt': turn_prompt}))
             self.tasks[sid] = task
             self.runtime.tasks[sid] = task
 
@@ -322,7 +328,7 @@ class CliRunner:
             readers = [asyncio.create_task(read_pipe(process.stdout, True)),
                        asyncio.create_task(read_pipe(process.stderr, False))]
             if not adapter.prompt_in_argv:
-                process.stdin.write(prompt.encode('utf-8'))
+                process.stdin.write(config.get('_cliTurnPrompt', prompt).encode('utf-8'))
             try:
                 await process.stdin.drain()
             except (BrokenPipeError, ConnectionResetError):

@@ -16,11 +16,13 @@ SOURCE = '''
 import json,os,sys
 from pathlib import Path
 prompt = sys.stdin.read()
+turn_prompt = prompt
+prompt = prompt.split('\\n\\nBoxFox PR mode:')[0]
 if prompt.startswith(('edit', 'fail')):
     Path('task.txt').write_text(prompt, encoding='utf-8')
 if prompt.startswith('fail'):
     sys.exit(1)
-answer = json.dumps({'cwd':os.getcwd(), 'pwd':os.environ.get('PWD'),
+answer = json.dumps({'cwd':os.getcwd(), 'pwd':os.environ.get('PWD'), 'prompt':turn_prompt,
                      'gitDir':os.environ.get('GIT_DIR'), 'args':sys.argv[1:]})
 print(json.dumps({'type':'result','subtype':'success','session_id':'native', 'result':answer}))
 '''
@@ -70,6 +72,8 @@ def test_pr_cwd_commit_push_owner_untouched_and_permission_scope(pr_setup, monke
         assert Path(answer['cwd']) == wt and Path(answer['pwd']) == wt
         assert answer['gitDir'] is None
         assert answer['args'][answer['args'].index('--permission-mode') + 1] == 'plan'
+        assert 'Bash(git push:*)' in answer['args'] and 'Bash(gh pr:*)' in answer['args']
+        assert answer['prompt'].endswith('Do not run git push or any gh pr command yourself.')
         assert (wt / 'task.txt').read_text() == prompt
         assert not (wt / 'owner.txt').exists()
         assert git(wt, 'log', '-1', '--format=%s') == ('boxfox: ' + prompt.splitlines()[0])[:72]

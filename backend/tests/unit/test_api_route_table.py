@@ -182,6 +182,7 @@ EXPECTED_ROUTES = [
     ('HEAD', '/api/agent/sessions/{sid}/pr'),
     ('GET', '/api/agent/sessions/{sid}/pr'),
     ('POST', '/api/agent/sessions/{sid}/pr/ship'),
+    ('POST', '/api/agent/sessions/{sid}/pr/describe'),
     ('POST', '/api/agent/sessions/{sid}/pr/refresh'),
     ('PUT', '/api/agent/sessions/{sid}/pr/mode'),
     ('PUT', '/api/agent/sessions/{sid}/pr/review-settings'),

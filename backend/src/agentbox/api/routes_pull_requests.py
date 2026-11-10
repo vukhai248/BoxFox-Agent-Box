@@ -18,7 +18,7 @@ def register(app, runtime):
         try:
             service = service_for(runtime)
             sid = request.match_info['sid']
-            if request.path.endswith(('/ship', '/mode', '/review-settings')):
+            if request.path.endswith(('/ship', '/describe', '/mode', '/review-settings')):
                 try:
                     body = await request.json()
                 except (ValueError, UnicodeError):
@@ -29,6 +29,8 @@ def register(app, runtime):
                     result = set_mode(runtime, sid, body)
                 elif request.path.endswith('/review-settings'):
                     result = service.set_review_settings(sid, body)
+                elif request.path.endswith('/describe'):
+                    result = await service.describe(sid, body)
                 else:
                     result = await service.ensure(sid, body)
             elif request.path.endswith('/publish'):
@@ -45,6 +47,7 @@ def register(app, runtime):
 
     app.router.add_get('/api/agent/sessions/{sid}/pr', handle)
     app.router.add_post('/api/agent/sessions/{sid}/pr/ship', handle)
+    app.router.add_post('/api/agent/sessions/{sid}/pr/describe', handle)
     app.router.add_post('/api/agent/sessions/{sid}/pr/refresh', handle)
     app.router.add_put('/api/agent/sessions/{sid}/pr/mode', handle)
     app.router.add_put('/api/agent/sessions/{sid}/pr/review-settings', handle)

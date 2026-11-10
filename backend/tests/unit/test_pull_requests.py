@@ -39,6 +39,9 @@ if a[:2] == ['pr', 'create']:
 if a[:2] == ['pr', 'comment']:
     s.setdefault('comments', []).append(Path(a[a.index('--body-file') + 1]).read_text(encoding='utf-8'))
     p.write_text(json.dumps(s)); sys.exit(0)
+if a[:2] == ['pr', 'edit']:
+    s['prs'][a[2]]['body'] = Path(a[a.index('--body-file') + 1]).read_text(encoding='utf-8')
+    p.write_text(json.dumps(s)); sys.exit(0)
 if a[:2] in (['pr', 'view'], ['pr', 'reopen']):
     pr = s['prs'].get(a[2]) or next((v for v in s['prs'].values() if v['branch']==a[2]), None)
     if not pr: sys.exit(1)
@@ -64,6 +67,9 @@ def offline(monkeypatch, tmp_path):
     monkeypatch.setenv('BOXFOX_GH', 'boxfox-nonexistent-gh-for-tests')
     monkeypatch.setenv('BOXFOX_GIT', GIT)
     monkeypatch.setenv('GIT_CEILING_DIRECTORIES', str(tmp_path))
+    async def unavailable(self, sid):
+        raise PrError('REVIEWER_UNAVAILABLE', 'Offline: no description CLI.')
+    monkeypatch.setattr(PullRequestService, '_description_cli', unavailable, raising=False)
 
 
 @pytest.fixture
@@ -83,7 +89,8 @@ def setup(tmp_path, monkeypatch):
     db = sqlite3.connect(profile / 'sessions.sqlite')
     sessions = {'task-123456': {'id': 'task-123456', 'config': {
         'title': 'Fix the task', 'machineBinding': {'mode': 'host', 'workspace': str(project)}}}}
-    store = SimpleNamespace(db=db, path=profile / 'sessions.sqlite', get=lambda sid: sessions[sid])
+    store = SimpleNamespace(db=db, path=profile / 'sessions.sqlite', get=lambda sid: sessions[sid],
+                            update_config=lambda sid, config: sessions[sid].update(config=config))
     runtime = SimpleNamespace(store=store)
     script = tmp_path / 'fake gh.py'; script.write_text(FAKE_GH)
     state = tmp_path / 'gh.json'; state.write_text(json.dumps({'calls': [], 'prs': {}}))
@@ -166,7 +173,8 @@ def test_create_update_merge_new_pr_and_owner_untouched(setup):
     assert (s.project / 'owner.txt').read_text() == 'private owner edit'
     data = gh_state(s)
     assert sum(c[:2] == ['pr', 'create'] for c in data['calls']) == 2
-    assert data['prs']['1']['body'] == '## Template\n\nbody'
+    assert data['prs']['1']['body'].startswith('<!-- boxfox:start -->')
+    assert 'task.txt' in data['prs']['1']['body'] and 'Opened by BoxFox' in data['prs']['1']['body']
     # The record lives in the harness DB and survives service reconstruction.
     assert run(PullRequestService(s.runtime).status(s.sid))['number'] == 2
 
@@ -268,7 +276,8 @@ def test_custom_base_prefix_template_and_crash_recovery(setup):
     first = run(s.service.ensure(s.sid, request))
     assert first['base'] == 'release' and first['branch'].startswith('tasks/release-fix-')
     assert not first['draft']
-    assert gh_state(s)['prs']['1']['body'] == request['template']
+    assert '## Release\nRelease fix' in gh_state(s)['prs']['1']['body'] or '## Release\nUpdate Release fix' in gh_state(s)['prs']['1']['body']
+    assert gh_state(s)['prs']['1']['body'].endswith('<!-- boxfox:end -->')
     # Simulate losing the ledger write after gh successfully created the PR.
     record = s.service.store.get(s.sid)
     s.service.store.put({**record, 'number': None, 'url': None, 'state': 'none'})

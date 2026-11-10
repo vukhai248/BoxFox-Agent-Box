@@ -12,8 +12,9 @@ async def reply(command, adapter, prompt, cwd, *, route, effort_supported=False,
                 timeout=600, output_limit=8 * 1024 * 1024, line_limit=1024 * 1024):
     try:
         args = command + adapter.argv(model_id=route.get('modelId'), effort=route.get('effort'),
-                                      effort_supported=effort_supported, mode='ask', resume_id=None)
-        env = {**os.environ, **adapter.env('ask'), 'PWD': str(cwd)}
+                                      effort_supported=effort_supported, mode='ask', resume_id=None,
+                                      pr_mode=True)
+        env = {**os.environ, **adapter.env('ask', pr_mode=True), 'PWD': str(cwd)}
     except ValueError:
         raise PrError('REVIEWER_NOT_READ_ONLY', 'This CLI cannot enforce read-only review.', 409) from None
     for key in ('OLDPWD', 'INIT_CWD', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
