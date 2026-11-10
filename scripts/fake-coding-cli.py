@@ -162,6 +162,12 @@ def main(argv=None):
     slow = bool(re.search(r'\bslow\b', prompt, re.IGNORECASE))
     thought = 'Thinking about the offline request.'
     answer = f'Hello from fake {cli}. You said: {prompt}'
+    review = prompt.startswith('BOXFOX_PR_REVIEW') or prompt == 'review'
+    if review:
+        fail = slow = False
+        answer = json.dumps({'findings': [{'file': 'fake-task.txt', 'line': 1, 'severity': 'high',
+                             'confidence': 'high', 'summary': 'Canned offline bug',
+                             'failure': 'The fake task fails on empty input.'}], 'verdict': 'fix'})
     # Emit early reasoning before waiting so integration tests can stop a live process.
     {'claude': claude, 'codex': codex, 'opencode': opencode, 'agy': agy}[cli](
         session, thought, answer, fail or slow)
@@ -184,7 +190,8 @@ def main(argv=None):
         print(message, file=sys.stderr, flush=True)
         return 1
     # Opt-in PR fixture: only the harness runner enables this inside its isolated tree.
-    if os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd()) and re.search(r'\bedit\b', prompt, re.I):
+    if (not review and os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd())
+            and (re.search(r'\bedit\b', prompt, re.I) or prompt.startswith('Fix these high-confidence'))):
         (Path.cwd() / 'fake-task.txt').write_text(prompt + '\n', encoding='utf-8')
     usage = {'input_tokens': 21, 'output_tokens': 13}
     if cli == 'claude':

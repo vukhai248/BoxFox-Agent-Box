@@ -85,6 +85,63 @@ def test_fake_codex_debug_models_needs_no_prompt():
     assert 'ultra' in [e['effort'] for e in catalog['models'][0]['supported_reasoning_levels']]
 
 
+@pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
+def test_fake_cli_review_behavior_returns_json_findings(cli):
+    from agentbox.cli_agents.adapters import get_adapter
+    args = [f'-p=review'] if cli == 'agy' else []
+    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')), cli, *args],
+                            input=b'' if cli == 'agy' else b'review', capture_output=True, timeout=5)
+    assert result.returncode == 0, result.stderr
+    adapter = get_adapter(cli, '1.2.0')
+    for line in result.stdout.splitlines():
+        adapter.feed(json.loads(line))
+    from agentbox.pull_requests.reviews import parse_review
+    findings, verdict = parse_review(adapter.text)
+    assert findings[0]['confidence'] == 'high' and verdict == 'fix'
+
+
+def test_review_routes_auto_ship_fix_bound_and_explicit_publish(tmp_path):
+    async def scenario(client, runtime):
+        from app_api_helpers import ADMIN, wait_idle
+        _, session = await api(client, 'POST', '/api/agent/sessions', {'skills': []})
+        sid = session['id']
+        path = f'/api/agent/sessions/{sid}'
+        for cli in ('claude', 'codex'):
+            await api(client, 'POST', f'/api/agent/cli-agents/{cli}/connect')
+        await api(client, 'PUT', path + '/pr/mode', {'enabled': True})
+        _, settings = await api(client, 'PUT', path + '/pr/review-settings',
+                                {'reviewer': {'cli': 'codex'}, 'autoReview': True, 'autoFix': True})
+        assert settings['autoFix']
+        await api(client, 'POST', path + '/turns', {'prompt': 'edit initial fake task', 'route': {'cli': 'claude'}})
+        await wait_idle(runtime, sid)
+        for _ in range(8):
+            tasks = list(runtime.pr_service.review_tasks.values()) + list(runtime.tasks.values())
+            if not tasks:
+                break
+            await asyncio.wait_for(asyncio.gather(*tasks), 15)
+            await asyncio.sleep(0)
+        _, status = await api(client, 'GET', path + '/pr')
+        assert len(status['reviews']) == 2
+        assert sum(r.get('fixRound', 0) for r in status['reviews']) == 1
+        assert all(r['status'] == 'done' and not r['published'] for r in status['reviews'])
+        assert runtime.pr_service.comments == []
+        review_id = status['reviews'][0]['id']
+        publish = path + f'/pr/review/{review_id}/publish'
+        denied = await client.post(publish)
+        assert denied.status == 403
+        await api(client, 'POST', publish)
+        await api(client, 'POST', publish)
+        assert len(runtime.pr_service.comments) == 1
+        assert 'Canned offline bug' in runtime.pr_service.comments[0]['body']
+        # Manual review routes and scoping use the same coordinator.
+        await api(client, 'POST', path + '/pr/review')
+        await runtime.pr_service.review_tasks[sid]
+        _, other = await api(client, 'POST', '/api/agent/sessions', {'skills': []})
+        response = await client.post(f'/api/agent/sessions/{other["id"]}/pr/review/{review_id}/publish', headers=ADMIN)
+        assert response.status == 404
+    run_cli_harness(tmp_path, scenario)
+
+
 def run_cli_harness(tmp_path, scenario, fake_cli=True):
     from aiohttp import ClientSession
     from aiohttp.test_utils import TestServer

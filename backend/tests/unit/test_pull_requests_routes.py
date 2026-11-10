@@ -6,7 +6,9 @@ def test_fake_pr_routes_and_closed_choices(tmp_path):
         sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
         path = f'/api/agent/sessions/{sid}/pr'
         response = await client.get(path, headers=ADMIN)
-        assert await response.json() == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False}
+        assert await response.json() == {'state': 'none', 'ghAvailable': True, 'authenticated': True, 'mode': False,
+                                        'reviews': [], 'lastReviewedSha': None,
+                                        'reviewSettings': {'reviewer': None, 'autoReview': False, 'autoFix': False}}
         response = await client.post(path + '/ship', json={'title': 'Demo', 'draft': False}, headers=ADMIN)
         assert response.status == 200, await response.text()
         first = await response.json()
@@ -79,4 +81,29 @@ def test_real_routes_compose_service_and_respect_auth(tmp_path):
         runtime.store.update_config(sid, config)
         response = await client.post(path + '/ship', json={}, headers=ADMIN)
         assert response.status == 409 and (await response.json())['code'] == 'PROJECT_MISSING'
+    run_fake(tmp_path, scenario)
+
+
+def test_review_settings_validation_and_unavailable_reviewer(tmp_path):
+    async def scenario(client, runtime):
+        sid = (await (await client.post('/api/agent/sessions', json={'skills': []}, headers=ADMIN)).json())['id']
+        path = f'/api/agent/sessions/{sid}/pr'
+        assert (await client.put(path + '/review-settings', json={'autoReview': True})).status == 403
+        for payload in (None, [], {'autoFix': 1}, {'autoReview': 'true'}, {'reviewer': {}},
+                        {'reviewer': {'cli': 'unknown'}}, {'reviewer': {'cli': 'codex', 'resume': 'bad'}},
+                        {'reviewer': {'cli': 'codex', 'modelId': '--bad\n'}}, {'surprise': True}):
+            response = await client.put(path + '/review-settings', json=payload, headers=ADMIN)
+            assert response.status == 400, await response.text()
+        response = await client.put(path + '/review-settings', data='{bad', headers=ADMIN)
+        assert response.status == 400
+        settings = {'reviewer': {'cli': 'claude', 'modelId': 'sonnet', 'effort': 'high'},
+                    'autoReview': True, 'autoFix': False}
+        response = await client.put(path + '/review-settings', json=settings, headers=ADMIN)
+        assert await response.json() == settings
+        response = await client.get(path, headers=ADMIN)
+        assert (await response.json())['reviewSettings'] == settings
+        response = await client.post(path + '/review', headers=ADMIN)
+        assert response.status == 409 and (await response.json())['code'] == 'REVIEWER_UNAVAILABLE'
+        response = await client.put('/api/agent/sessions/missing/pr/review-settings', json={}, headers=ADMIN)
+        assert response.status == 404
     run_fake(tmp_path, scenario)

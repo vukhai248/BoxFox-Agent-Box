@@ -254,7 +254,7 @@ checked out. Task changes belong in `<profile>/pr-worktrees/<sessionId>` on a ge
 The record is saved in the harness SQLite database's `pr_records` table, including when the first
 ship creates an empty worktree and returns `NOTHING_TO_SHIP`.
 
-All four routes use the normal harness authentication boundary:
+All PR routes use the normal harness authentication boundary:
 
 | Method | Path | Response |
 |---|---|---|
@@ -262,6 +262,62 @@ All four routes use the normal harness authentication boundary:
 | POST | `/api/agent/sessions/{sid}/pr/ship` | Updated record |
 | POST | `/api/agent/sessions/{sid}/pr/refresh` | Record with current GitHub state/checks; no request body needed |
 | PUT | `/api/agent/sessions/{sid}/pr/mode` | `{ "mode": true }` (or false) |
+| PUT | `/api/agent/sessions/{sid}/pr/review-settings` | `{ "reviewer": {"cli":"claude","modelId":"sonnet","effort":"high"}, "autoReview":true, "autoFix":false }` |
+| POST | `/api/agent/sessions/{sid}/pr/review` | A new review with `status:"running"`; no body needed |
+| POST | `/api/agent/sessions/{sid}/pr/review/{id}/publish` | Review with `published:true`; no body needed |
+
+Review settings are stored per session as `prReviewSettings`; updates accept any subset of
+`{reviewer: {cli, modelId?, effort?} | null, autoReview: boolean, autoFix: boolean}`.
+Defaults are `{reviewer:null, autoReview:false, autoFix:false}`. A null reviewer selects an
+enabled, runnable CLI different from the last turn's author, preferring Claude, Codex,
+OpenCode, then agy. Unsafe default candidates are skipped; if none remain the API returns
+`REVIEWER_UNAVAILABLE`. An explicitly selected OpenCode v2 reviewer returns
+`REVIEWER_NOT_READ_ONLY`. OpenCode v1 uses its restrictive deny rules.
+
+Each review starts a separate process in the task worktree with a fresh native session:
+Codex `--sandbox read-only`, Claude `--permission-mode plan`, agy `--mode plan`.
+The task-tree lease prevents turns, ships and refreshes from changing the tree during review.
+The prompt contains `lastReviewedSha..headSha`, or the whole PR diff against the base's
+merge point for a first review. Diff content is capped at 200 KiB and accompanied by a
+bounded file list; truncated reviews are labeled in the prompt. On Windows, agy's argv-only
+transport uses a smaller 20 KiB diff plus 4 KiB file-list budget to fit the process command line.
+Replies are parsed from the first JSON object, including fenced replies. A malformed reply
+produces `REVIEW_PARSE_FAILED` with empty findings and preserves the previous cursor.
+
+`GET …/pr` includes `reviewSettings`, `lastReviewedSha`, and `reviews` (newest five).
+Reviews persist in SQLite `pr_reviews` with this shape (timestamps are Unix seconds):
+
+```json
+{"id":"review-id","sessionId":"session-id","range":"base...head","reviewer":{"cli":"claude"},
+ "status":"done","findings":[{"file":"src/task.py","line":12,"severity":"high",
+ "confidence":"high","summary":"Empty input crashes","failure":"Indexing an empty list raises IndexError."}],
+ "verdict":"Fix the empty-input case","startedAt":1794268800,"finishedAt":1794268805,"published":false}
+```
+
+Records also retain `number`, `branch` and `headSha` to scope publication and automatic fixes.
+Failed reviews add a normalized `code`; a dispatched auto-fix adds `fixRound:1`.
+Only completed reviews advance `lastReviewedSha`. One review process may run per session;
+a second manual request returns `REVIEW_BUSY`. Session events are:
+
+```json
+{"type":"pr_review","data":{"status":"running","id":"review-id"}}
+{"type":"pr_review","data":{"status":"done","id":"review-id","count":1}}
+{"type":"pr_review","data":{"status":"failed","id":"review-id","code":"REVIEW_PARSE_FAILED"}}
+```
+
+`autoReview:true` starts a review after successful manual or CLI auto-shipping. Discovery failures
+emit a failed event with `id:null` and never fail a successful ship. Findings stay local until an
+explicit publish call. Publication uses one `gh pr comment <number> --body-file <file>` containing
+all findings; repeated calls return the saved published record without posting again.
+Failed/running reviews cannot be published, and reviews of a prior PR cannot be posted to its successor.
+
+With `autoFix:true`, only findings with both severity and confidence `high` trigger one follow-up
+turn through the normal author CLI path, in PR mode with auto-shipping enabled. The fix bound is
+persisted before dispatch. The resulting push is reviewed when auto-review is enabled, but its
+review cannot dispatch another automatic fix. An explicit author turn or new PR starts a new
+chain; repeating a review or ship within the existing chain does not reset the bound. Review/fix
+failures never turn a completed author turn into a failure. The fake harness and fake coding CLI
+support this flow offline (`review` returns canned JSON findings).
 
 PR mode defaults to false. Enable it with `{"enabled":true,"base":"main","prefix":"boxfox/"}`;
 `base` and `prefix` are optional and use the ship defaults below. This persists `prMode` and
@@ -318,7 +374,7 @@ is safe. A merged PR starts a new branch from a freshly fetched base, carrying o
 task commits. A closed PR returns `PR_CLOSED` until the owner chooses `reopen: true` or
 `newPr: true` (mutually exclusive). Starting a new PR after closure carries the previous diff.
 Conflict failures preserve the edits on the previous task branch. There are no force pushes,
-merges, ready-for-review changes, review requests or GitHub review comments.
+merges, ready-for-review changes, review requests, approvals or inline review comments.
 
 Record shape (nullable fields are shown as null before a PR exists):
 
@@ -343,10 +399,11 @@ Record shape (nullable fields are shown as null before a PR exists):
 ```
 
 `state` is `none | open | merged | closed`. Before any worktree is prepared, GET returns
-`{"state":"none","mode":false,"ghAvailable":true,"authenticated":true}` (capabilities reflect the local CLI).
+`{"state":"none","mode":false,"ghAvailable":true,"authenticated":true,"lastReviewedSha":null,"reviews":[],
+"reviewSettings":{"reviewer":null,"autoReview":false,"autoFix":false}}` (capabilities reflect the local CLI).
 Refresh without a PR returns the pending record or `{"state":"none"}`. Check states and
 conclusions are lower case; a pending check has a null conclusion. `updatedAt` is Unix seconds.
-`lastReviewedSha` is reserved for Phase 3 and stays null until review is implemented.
+`lastReviewedSha` is the last successfully reviewed head, or null before the first completed review.
 
 Errors use `{"code":"PR_CLOSED","error":"PR_CLOSED: The owner closed this PR. Choose reopen or newPr to continue."}`.
 HTTP 409 codes include `GH_MISSING`, `GH_NOT_AUTHENTICATED`, `NOT_A_GIT_REPO`, `NO_REMOTE`,
@@ -359,7 +416,7 @@ a 120-second command timeout (15 seconds for capability probes), and a combined 
 No command output, arguments, tokens or environment are logged. Executables are resolved with
 `shutil.which`; `BOXFOX_GIT` and `BOXFOX_GH` can override them, including an explicit Python
 script for offline tests. Batch/shell launchers are rejected. The fake development harness
-always mirrors these four routes and `pr_ship` events using in-memory records, isolated fake
+always mirrors these routes and `pr_ship`/`pr_review` events using in-memory PR records, isolated fake
 task directories and `example.invalid` URLs; it never invokes git or gh for PR operations.
 With `--fake-cli` and PR mode on, a prompt containing `edit` changes `fake-task.txt` in the
 fake task directory to exercise automatic shipping; other successful prompts are no-ops.

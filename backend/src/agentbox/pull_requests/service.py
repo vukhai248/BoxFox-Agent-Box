@@ -14,6 +14,7 @@ from . import PrError
 from . import git
 from .gh import Gh
 from .store import PrStore
+from .reviews import ReviewMixin
 
 FIELDS = 'number,state,isDraft,mergedAt,headRefOid,url,title,statusCheckRollup'
 
@@ -71,13 +72,14 @@ def set_mode(runtime, sid, body):
     return {'mode': config['prMode']}
 
 
-class PullRequestService:
+class PullRequestService(ReviewMixin):
     def __init__(self, runtime):
         self.runtime = runtime
         self.profile = Path(runtime.store.path).resolve().parent
         self.store = PrStore(runtime.store.db)
         self.gh = Gh()
         self.locks = {}
+        self._init_reviews()
 
     def _session(self, sid):
         try:
@@ -106,7 +108,7 @@ class PullRequestService:
         session = self._session(sid)
         record = self.store.get(sid) or {'state': 'none'}
         return {**record, **await self.gh.capabilities(self.profile),
-                'mode': session['config'].get('prMode', False)}
+                'mode': session['config'].get('prMode', False), **self.review_status(sid)}
 
     async def refresh(self, sid):
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -237,10 +239,10 @@ class PullRequestService:
         return self.store.put({**record, 'branch': branch, 'base': base, 'number': None, 'url': None,
                                'state': 'none', 'draft': body.get('draft', True),
                                'title': body.get('title') or record['title'], 'headSha': None,
-                               'lastReviewedSha': None, 'checks': []}, finish_rotation=True)
+                               'lastReviewedSha': None, 'fixChain': None, 'checks': []}, finish_rotation=True)
 
     @asynccontextmanager
-    async def turn_workspace(self, sid, body=None):
+    async def turn_workspace(self, sid, body=None, *, expected_review=None):
         """Lease the task tree across a turn; manual ships/refreshes share this lock."""
         body = options({} if body is None else body)
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -262,6 +264,11 @@ class PullRequestService:
                         record = await self._refresh(record)
                     except PrError:
                         pass
+                self.check_review_target(record, expected_review)
+                if expected_review:
+                    head = (await git.run(record['worktree'], 'rev-parse', 'HEAD')).stdout
+                    if head != expected_review['headSha']:
+                        raise PrError('REVIEW_STALE', 'The worktree changed before the automatic fix.', 409)
                 if record['state'] == 'closed':
                     raise PrError('PR_CLOSED', 'The owner closed this PR. Choose reopen or newPr to continue.', 409)
                 if record['state'] == 'merged':
@@ -270,6 +277,7 @@ class PullRequestService:
                 elif body.get('base', record['base']) != record['base']:
                     raise PrError('REQUEST_INVALID', 'An existing task branch keeps its original base.')
             else:
+                self.check_review_target(None, expected_review)
                 record = await self._prepare(sid, project, repo, body)
             yield record
 
@@ -299,6 +307,11 @@ class PullRequestService:
         await self._commit(record, {'commitMessage': ('boxfox: ' + first)[:72]})
 
     async def ensure(self, sid, body=None):
+        record = await self._ensure(sid, body)
+        await self.auto_review(sid)
+        return record
+
+    async def _ensure(self, sid, body=None):
         body = options({} if body is None else body)
         async with self.locks.setdefault(sid, asyncio.Lock()):
             project = self._project(sid)

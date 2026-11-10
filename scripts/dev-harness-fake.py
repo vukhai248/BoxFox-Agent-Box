@@ -525,7 +525,10 @@ def fake_box_controller(monitor, delay=1.0, daemon=True):
     return ctrl
 
 
-class FakePullRequests:
+from agentbox.pull_requests.reviews import ReviewMixin
+
+
+class FakePullRequests(ReviewMixin):
     """In-memory PR API for app work: never invokes host git or gh."""
 
     def __init__(self, runtime, profile):
@@ -533,6 +536,27 @@ class FakePullRequests:
         self.records = {}
         self.number = 0
         self.locks = {}
+        self.comments = []
+        self._init_reviews()
+
+    def _session(self, sid):
+        return self.session(sid)
+
+    def _review_pr(self, sid):
+        return self.records.get(sid)
+
+    def _save_review_pr(self, record):
+        self.records[record['sessionId']] = dict(record)
+        return dict(record)
+
+    async def _validate_review_tree(self, pr):
+        Path(pr['worktree']).mkdir(parents=True, exist_ok=True)
+
+    async def _review_prompt(self, pr, doc):
+        return self._format_review_prompt(doc['range'], 'fake-task.txt', '+offline fake change')
+
+    async def _publish_comment(self, pr, body):
+        self.comments.append({'number': pr['number'], 'body': body})
 
     def session(self, sid):
         from agentbox.pull_requests import PrError
@@ -544,7 +568,7 @@ class FakePullRequests:
     async def status(self, sid):
         session = self.session(sid)
         return {**self.records.get(sid, {'state': 'none'}), 'ghAvailable': True, 'authenticated': True,
-                'mode': session['config'].get('prMode', False)}
+                'mode': session['config'].get('prMode', False), **self.review_status(sid)}
 
     async def refresh(self, sid):
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -553,10 +577,12 @@ class FakePullRequests:
 
     async def ensure(self, sid, body=None):
         async with self.locks.setdefault(sid, asyncio.Lock()):
-            return await self._ensure(sid, body)
+            result = await self._ensure(sid, body)
+        await self.auto_review(sid)
+        return result
 
     @asynccontextmanager
-    async def turn_workspace(self, sid, body=None):
+    async def turn_workspace(self, sid, body=None, *, expected_review=None):
         from agentbox.pull_requests import PrError
         from agentbox.api.app_surface import binding_of
         body = body or {}
@@ -567,6 +593,7 @@ class FakePullRequests:
             if binding.get('mode') != 'host' or not workspace or not Path(workspace).is_dir():
                 raise PrError('PROJECT_MISSING', 'Select an existing host project folder.', 409)
             record = self.records.get(sid)
+            self.check_review_target(record, expected_review)
             if record and record['state'] == 'closed':
                 raise PrError('PR_CLOSED', 'Choose reopen or newPr to continue.', 409)
             if not record or record['state'] == 'merged':

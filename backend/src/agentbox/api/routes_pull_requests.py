@@ -18,15 +18,23 @@ def register(app, runtime):
         try:
             service = service_for(runtime)
             sid = request.match_info['sid']
-            if request.path.endswith(('/ship', '/mode')):
+            if request.path.endswith(('/ship', '/mode', '/review-settings')):
                 try:
                     body = await request.json()
                 except (ValueError, UnicodeError):
                     raise PrError('REQUEST_INVALID', 'Body must be valid JSON.') from None
                 if not isinstance(body, dict):
                     raise PrError('REQUEST_INVALID', 'Body must be a JSON object.')
-                result = (set_mode(runtime, sid, body) if request.path.endswith('/mode')
-                          else await service.ensure(sid, body))
+                if request.path.endswith('/mode'):
+                    result = set_mode(runtime, sid, body)
+                elif request.path.endswith('/review-settings'):
+                    result = service.set_review_settings(sid, body)
+                else:
+                    result = await service.ensure(sid, body)
+            elif request.path.endswith('/publish'):
+                result = await service.publish_review(sid, request.match_info['review_id'])
+            elif request.path.endswith('/review'):
+                result = await service.review(sid)
             elif request.path.endswith('/refresh'):
                 result = await service.refresh(sid)
             else:
@@ -39,3 +47,12 @@ def register(app, runtime):
     app.router.add_post('/api/agent/sessions/{sid}/pr/ship', handle)
     app.router.add_post('/api/agent/sessions/{sid}/pr/refresh', handle)
     app.router.add_put('/api/agent/sessions/{sid}/pr/mode', handle)
+    app.router.add_put('/api/agent/sessions/{sid}/pr/review-settings', handle)
+    app.router.add_post('/api/agent/sessions/{sid}/pr/review', handle)
+    app.router.add_post('/api/agent/sessions/{sid}/pr/review/{review_id}/publish', handle)
+
+    async def close_reviews(app):
+        service = getattr(runtime, 'pr_service', None)
+        if service is not None:
+            await service.close()
+    app.on_shutdown.append(close_reviews)

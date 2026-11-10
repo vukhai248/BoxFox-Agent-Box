@@ -3,6 +3,29 @@ import json
 import time
 
 
+class ReviewStore:
+    def __init__(self, db):
+        self.db = db
+        db.execute('CREATE TABLE IF NOT EXISTS pr_reviews '
+                   '(id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started REAL NOT NULL, doc TEXT NOT NULL)')
+        db.execute('CREATE INDEX IF NOT EXISTS pr_reviews_session ON pr_reviews(session_id, started DESC)')
+        db.commit()
+
+    def put(self, doc):
+        with self.db:
+            self.db.execute('INSERT INTO pr_reviews VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET doc=excluded.doc',
+                            (doc['id'], doc['sessionId'], doc['startedAt'], json.dumps(doc, ensure_ascii=False)))
+        return dict(doc)
+
+    def get(self, sid, review_id):
+        row = self.db.execute('SELECT doc FROM pr_reviews WHERE session_id=? AND id=?', (sid, review_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def latest(self, sid):
+        return [json.loads(row[0]) for row in self.db.execute(
+            'SELECT doc FROM pr_reviews WHERE session_id=? ORDER BY started DESC LIMIT 5', (sid,))]
+
+
 class PrStore:
     def __init__(self, db):
         self.db = db

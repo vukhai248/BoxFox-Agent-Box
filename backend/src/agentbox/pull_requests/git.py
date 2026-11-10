@@ -35,7 +35,8 @@ def executable(tool):
     return [resolved]
 
 
-async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024, strip_output=True):
+async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024, strip_output=True,
+                  truncate_output=False):
     """Drain both pipes concurrently; kill the process tree on limits or cancellation."""
     argv = executable(tool) + list(args)
     env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1',
@@ -54,11 +55,12 @@ async def command(tool, args, cwd, *, timeout=120, output_limit=2 * 1024 * 1024,
         nonlocal size
         chunks = []
         while chunk := await pipe.read(16384):
+            remaining = max(0, output_limit - size)
             size += len(chunk)
-            if size > output_limit:
+            if size > output_limit and not truncate_output:
                 raise PrError('PR_OUTPUT_LIMIT', 'Command output exceeded the limit.', 502)
             if keep:
-                chunks.append(chunk)
+                chunks.append(chunk[:remaining])
         output = b''.join(chunks).decode('utf-8', 'replace')
         return output.strip() if strip_output else output
 

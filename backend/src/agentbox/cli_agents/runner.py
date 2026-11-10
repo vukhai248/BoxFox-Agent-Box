@@ -103,7 +103,7 @@ class CliRunner:
         mode = policy.mode_value() if policy is not None else 'ask'
         return mode if mode in ('ask', 'auto', 'advance', 'full-machine') else 'ask'
 
-    async def submit(self, sid, body):
+    async def submit(self, sid, body, *, _pr_auto_fix=False):
         async with self.locks.setdefault(sid, asyncio.Lock()):
             # Completed CLI output may still be committing/pushing. Never start the next
             # turn against a tree that shipping is reading or rotating.
@@ -182,7 +182,8 @@ class CliRunner:
             self.runtime.store.emit(sid, 'user', {'text': prompt, 'turnId': turn, 'invocationId': invocation})
             self.runtime.store.emit(sid, 'turn_start', {'turnId': turn, 'step': 1, 'route': route,
                                                       'cli': route['cli'], 'permissionMode': mode})
-            task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn, config))
+            task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn,
+                                                {**config, '_prAutoFixTurn': _pr_auto_fix}))
             self.tasks[sid] = task
             self.runtime.tasks[sid] = task
 
@@ -206,7 +207,9 @@ class CliRunner:
         ran = False
         changed = False
         try:
-            async with service.turn_workspace(sid, body) as record:
+            async with service.turn_workspace(sid, body, expected_review=config.get('_prAutoFixTurn') or None) as record:
+                if not config.get('_prAutoFixTurn') and record.get('fixChain'):
+                    record = service._save_review_pr({**record, 'fixChain': None})
                 before = await service.fingerprint(record)
                 status = await self._run_in_workspace(
                     sid, prompt, args, {**env, 'BOXFOX_PR_WORKTREE': record['worktree']},
