@@ -140,3 +140,31 @@ print(json.dumps({'type':'result','subtype':'success','result':snap['text']+' | 
             runtime.store.close()
             await desktop.cleanup()
     asyncio.run(scenario())
+
+
+def test_actions_need_more_than_ask_mode_and_are_forwarded_otherwise(monkeypatch):
+    async def scenario():
+        seen = []
+
+        async def handler(request):
+            seen.append(await request.json())
+            return web.json_response({'done': 'Clicked button "Save" [ref=e5]', 'changes': {'added': [], 'removed': []}})
+
+        runner, url = await _fake_desktop(handler)
+        monkeypatch.setenv('BOXFOX_BROWSER_URL', url)
+        monkeypatch.setenv('BOXFOX_BROWSER_TOKEN', 't')
+        try:
+            for name, args in (('browser_click', {'ref': 'e5'}), ('browser_type', {'ref': 'e2', 'text': 'x'}),
+                               ('browser_select', {'ref': 'e3', 'option': 'Pro'}), ('browser_press', {'key': 'Enter'}),
+                               ('browser_hover', {'ref': 'e4'}), ('browser_scroll', {'dy': 300})):
+                refused = await browser_bridge.call('s', name, args, mode='ask')
+                assert 'Auto or higher' in refused['error'], name
+            assert seen == []
+            done = await browser_bridge.call('s', 'browser_click', {'ref': 'e5', 'double': True}, mode='auto')
+            bad = await browser_bridge.call('s', 'browser_click', {'ref': 'e5', 'force': True}, mode='auto')
+        finally:
+            await runner.cleanup()
+        assert seen == [{'viewId': 's', 'tool': 'click', 'args': {'ref': 'e5', 'double': True}}]
+        assert done['done'] == 'Clicked button "Save" [ref=e5]'
+        assert 'Invalid arguments' in bad['error']
+    asyncio.run(scenario())

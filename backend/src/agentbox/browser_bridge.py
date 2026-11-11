@@ -23,6 +23,12 @@ TOOL_NAMES = {
     'browser_console': 'console',
     'browser_navigate': 'navigate',
     'browser_screenshot': 'screenshot',
+    'browser_click': 'click',
+    'browser_hover': 'hover',
+    'browser_type': 'type',
+    'browser_select': 'select',
+    'browser_press': 'press',
+    'browser_scroll': 'scroll',
 }
 # Read-only: they look at the page the browser already shows.
 READ_ONLY = ('browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_screenshot')
@@ -58,10 +64,40 @@ TOOLS = [
     {'name': 'browser_screenshot',
      'description': 'Picture of the page as shown on screen, to check how it looks (only while the Browser tab is visible).',
      'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
+    {'name': 'browser_click',
+     'description': ('Click an element by its ref from the latest snapshot, like a person: it is scrolled into view, '
+                     'and refused when disabled or covered by something else. Returns what changed on the page '
+                     '(new or removed outline lines with refs, URL, dialogs, console errors); noEffect means nothing '
+                     'visible changed. A confirm() dialog is cancelled.'),
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'button': {'type': 'string', 'enum': ['left', 'right', 'middle']},
+                                                     'double': {'type': 'boolean'}},
+                     'required': ['ref'], 'additionalProperties': False}},
+    {'name': 'browser_type',
+     'description': ('Type text into a field by ref (clear: replace what is there; submit: press Enter after). '
+                     'Password and payment fields are refused: ask the owner to fill them in.'),
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'text': _STR, 'clear': {'type': 'boolean'},
+                                                     'submit': {'type': 'boolean'}},
+                     'required': ['ref', 'text'], 'additionalProperties': False}},
+    {'name': 'browser_select',
+     'description': 'Choose an option of a native select (combobox with options listed) by its label or value.',
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'option': _STR},
+                     'required': ['ref', 'option'], 'additionalProperties': False}},
+    {'name': 'browser_press',
+     'description': 'Press a key, e.g. Enter, Escape, Tab, ArrowDown, Control+a; with ref, in that element.',
+     'inputSchema': {'type': 'object', 'properties': {'key': _STR, 'ref': _STR},
+                     'required': ['key'], 'additionalProperties': False}},
+    {'name': 'browser_hover',
+     'description': 'Move the mouse over an element by ref (opens menus that appear on hover).',
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR}, 'required': ['ref'], 'additionalProperties': False}},
+    {'name': 'browser_scroll',
+     'description': 'Scroll an element into view by ref, or the page by dy pixels (positive = down).',
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'dy': {'type': 'integer'}},
+                     'additionalProperties': False}},
 ]
 
-PROMPT_HINT = ("To look at a web page, use the BoxFox browser_* tools (this task's in-app browser, which the "
-               'owner can see): browser_snapshot gives roles, names and refs; prefer it to screenshots. '
+PROMPT_HINT = ("To look at or use a web page, use the BoxFox browser_* tools (this task's in-app browser, which "
+               'the owner can see): browser_snapshot gives roles, names and refs; act with browser_click / '
+               'browser_type on those refs and read what changed instead of taking screenshots. '
                + UNTRUSTED)
 
 TIMEOUT_SECONDS = 40
@@ -99,9 +135,10 @@ async def call(sid, name, arguments, *, mode='ask'):
         arguments = _clean_args(name, arguments)
     except ValueError:
         return {'error': 'Invalid arguments for ' + name + '.'}
-    if name == 'browser_navigate' and mode == 'ask':
-        return {'error': 'Opening pages needs a task mode that allows actions (Auto or higher). '
-                         'Ask the owner to open the page in the Browser tab, then use browser_snapshot.'}
+    if name not in READ_ONLY and mode == 'ask':
+        return {'error': 'Opening pages and acting on them needs a task mode that allows actions (Auto or higher). '
+                         'Ask the owner to do it in the Browser tab, or to change the mode; browser_snapshot '
+                         'and the other read-only tools still work.'}
     target = endpoint()
     if target is None:
         return {'error': 'The BoxFox browser is only available in the BoxFox desktop app.'}
