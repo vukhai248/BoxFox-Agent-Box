@@ -22,6 +22,9 @@ async def reply(command, adapter, prompt, cwd, *, route, effort_supported=False,
         env.pop(key, None)
     if adapter.prompt_in_argv:
         args += ['-p=' + prompt]
+    if hasattr(adapter, 'wrap_command'):
+        # ACP agents (Antigravity, OpenCode 2) run under BoxFox's shim.
+        args = adapter.wrap_command(args)
     options = ({'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
                if os.name == 'nt' else {'start_new_session': True})
     process, readers, size = None, [], 0

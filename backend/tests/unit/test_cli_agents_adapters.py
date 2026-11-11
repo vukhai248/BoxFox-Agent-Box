@@ -81,8 +81,8 @@ def test_opencode_restrictive_modes_fail_closed_without_verified_override(mode):
 def test_full_machine_is_explicit_and_unknown_modes_rejected():
     assert 'bypassPermissions' in get_adapter('claude').argv(mode='full-machine')
     assert '--dangerously-bypass-approvals-and-sandbox' in get_adapter('codex').argv(mode='full-machine')
-    assert '--standalone' in get_adapter('opencode').argv(mode='full-machine')
-    assert '--auto' in get_adapter('opencode').argv(mode='full-machine')
+    # OpenCode 2 runs through ACP (test_cli_agents_acp.py); OpenCode 1 with its private agent.
+    assert get_adapter('opencode').argv(mode='full-machine') == ['acp']
     for cli in ['claude', 'codex', 'opencode']:
         with pytest.raises(ValueError):
             get_adapter(cli).argv(mode='typo')
@@ -162,7 +162,7 @@ def test_codex_items_session_usage_and_failure():
 
 
 def test_opencode_parts_are_per_part_and_only_terminal_step_completes():
-    a = get_adapter('opencode')
+    a = get_adapter('opencode', version='1.2.15')
     assert a.feed({'type': 'reasoning', 'sessionID': 'oc-native', 'part': {'id': 'r', 'text': 'Thought'}}) == [('thought', {'text': 'Thought'})]
     assert a.feed({'type': 'text', 'part': {'id': 'p', 'text': 'Hello'}}) == [('assistant_delta', {'text': 'Hello'})]
     assert a.feed({'type': 'text', 'part': {'id': 'p', 'text': 'Hello world'}}) == [('assistant_delta', {'text': ' world'})]
@@ -183,86 +183,6 @@ def test_new_turn_has_clean_state_and_unknown_events_ignored(cli):
     assert a is not b
     assert a.feed({'type': 'future.event', 'session_id': 'ignored'}) == []
     assert not a.completed and not a.failed and a.text == '' and a.usage is None
-
-
-@pytest.mark.parametrize('mode, permission', [
-    ('ask', 'plan'), ('advance', 'plan'), ('auto', 'accept-edits'),
-    ('full-machine', None),
-])
-def test_agy_argv_permission_model_and_resume(mode, permission):
-    a = get_adapter('agy')
-    args = a.argv(model_id='gemini-3.8-flash-high', resume_id='native', mode=mode)
-    assert args[:2] == ['--output-format', 'stream-json']
-    assert '-p' not in args  # the runner attaches the prompt as -p=<prompt>
-    assert args[args.index('--model') + 1] == 'gemini-3.8-flash-high'
-    assert args[args.index('--conversation') + 1] == 'native'
-    assert ('--dangerously-skip-permissions' in args) == (mode == 'full-machine')
-    assert '--settings' not in args and 'auto' not in args
-    if permission:
-        assert args[args.index('--mode') + 1] == permission
-    else:
-        assert '--mode' not in args
-    assert a.env(mode) == {}
-    with pytest.raises(ValueError):
-        a.argv(mode='typo')
-
-
-def test_agy_stream_tools_last_step_usage_and_conversation():
-    a = get_adapter('agy')
-    assert a.feed({'event': 'init', 'conversation_id': 'native',
-                   'init': {'model': 'gemini-3.8-flash-high', 'cwd': 'D:\\x', 'tools': ['read_file']}}) == []
-
-    def step(index, kind, state='ACTIVE', **fields):
-        return a.feed({'event': 'step_update', 'step_update': {
-            'conversation_id': 'native', 'step_index': index,
-            'state': state, 'step_type': kind, **fields}})
-
-    assert step(1, 'agent_response', text_delta='hello from') == [('assistant_delta', {'text': 'hello from'})]
-    usage = {'input_tokens': 14292, 'output_tokens': 2005, 'thinking_tokens': 2001,
-             'cache_read_tokens': 100, 'total_tokens': 16297}
-    events = step(1, 'agent_response', 'DONE', text_delta='\n', usage=usage)
-    assert events[0] == ('assistant_delta', {'text': '\n'})
-    assert a.usage['total_tokens'] == 16297
-    assert not a.completed
-    info = {'name': 'read_file', 'parameters': {'Path': 'D:\\x\\note.txt'}}
-    assert step(2, 'tool', tool_name='read_file', tool_info=info) == [
-        ('tool_start', {'id': '2', 'name': 'read_file', 'args': {'Path': 'D:\\x\\note.txt'}})]
-    assert a.step_text == ''
-    assert step(2, 'tool', tool_name='read_file', tool_info=info) == []
-    assert step(2, 'tool', 'DONE', tool_info={**info, 'output': '1 lines, 20 bytes'}) == [
-        ('tool_end', {'id': '2', 'name': 'read_file', 'result': '1 lines, 20 bytes'})]
-    assert step(2, 'tool', 'DONE', tool_info=info) == []
-    assert step(3, 'agent_response', text_delta='Done café') == [('assistant_delta', {'text': 'Done café'})]
-    result = {'event': 'result', 'result': {'conversation_id': 'native', 'status': 'SUCCESS',
-              'response': 'hello from\nDone café', 'duration_seconds': 29.2, 'num_turns': 1, 'usage': usage}}
-    a.feed(result)
-    assert a.completed and not a.failed and a.session_id == 'native'
-    assert a.text == 'hello from\nDone café' and a.step_text == 'Done café'
-    assert a.usage == {'prompt_tokens': 14292, 'completion_tokens': 2005, 'total_tokens': 16297,
-                       'prompt_tokens_details': {'cached_tokens': 100},
-                       'completion_tokens_details': {'reasoning_tokens': 2001}}
-    assert a.feed({'event': 'future.event'}) == []
-
-
-@pytest.mark.parametrize('status', ['FAILED', 'CANCELLED', 'UNKNOWN', None])
-def test_agy_result_failure_is_redacted_and_remembers_conversation(status):
-    a = get_adapter('agy')
-    a.feed({'event': 'result', 'result': {'conversation_id': 'failed-native',
-            'status': status, 'response': 'secret-api-key', 'error': 'secret-api-key'}})
-    assert a.failed and not a.completed and a.session_id == 'failed-native'
-    assert 'secret-api-key' not in a.error and a.text == ''
-
-
-def test_agy_result_only_reply_and_done_only_tool():
-    a = get_adapter('agy')
-    assert a.feed({'event': 'step_update', 'step_update': {'step_index': 4, 'step_type': 'tool',
-                   'state': 'DONE', 'tool_name': 'read_file', 'tool_info': {'output': 'out'}}}) == [
-        ('tool_start', {'id': '4', 'name': 'read_file', 'args': {}}),
-        ('tool_end', {'id': '4', 'name': 'read_file', 'result': 'out'})]
-    assert a.feed({'event': 'result', 'result': {'conversation_id': 'result-native',
-                   'status': 'SUCCESS', 'response': 'Hello'}}) == [('assistant_delta', {'text': 'Hello'})]
-    assert a.completed and a.session_id == 'result-native' and a.step_text == 'Hello'
-
 
 
 def test_claude_task_trace_keeps_child_log_out_of_parent_transcript():
@@ -342,7 +262,7 @@ def test_adapters_add_dir_argv_and_pr_mode_skip():
     assert '--add-dir' not in get_adapter('codex').argv(pr_mode=True, add_dirs=dirs)
 
     agy_argv = get_adapter('agy').argv(model_id='gemini-3.1-pro', resume_id='c1', add_dirs=dirs)
-    assert agy_argv[-4:] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
+    assert agy_argv == ['acp', '--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
     assert '--add-dir' not in get_adapter('agy').argv(pr_mode=True, add_dirs=dirs)
 
     opencode_argv = get_adapter('opencode', version='1.2.15').argv(model_id='anthropic/claude', add_dirs=dirs)

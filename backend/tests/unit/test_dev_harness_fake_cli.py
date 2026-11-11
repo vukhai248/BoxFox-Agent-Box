@@ -2,6 +2,7 @@
 from pathlib import Path
 import asyncio
 import json
+import os
 import subprocess
 import sys
 
@@ -88,9 +89,13 @@ def test_fake_codex_debug_models_needs_no_prompt():
 @pytest.mark.parametrize('cli', ['claude', 'codex', 'opencode', 'agy'])
 def test_fake_cli_review_behavior_returns_json_findings(cli):
     from agentbox.cli_agents.adapters import get_adapter
-    args = [f'-p=review'] if cli == 'agy' else []
-    result = subprocess.run([sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')), cli, *args],
-                            input=b'' if cli == 'agy' else b'review', capture_output=True, timeout=5)
+    fake = [sys.executable, str(SCRIPT.with_name('fake-coding-cli.py')), cli]
+    if cli == 'agy':
+        # Antigravity runs over ACP, through BoxFox's shim.
+        from agentbox.cli_agents.adapters import AcpAdapter
+        fake = AcpAdapter('agy').wrap_command([*fake, 'acp'])
+    result = subprocess.run(fake, input=b'review', capture_output=True, timeout=15,
+                            env={**os.environ, 'BOXFOX_ACP': json.dumps({'mode': 'ask'})})
     assert result.returncode == 0, result.stderr
     adapter = get_adapter(cli, '1.2.0')
     for line in result.stdout.splitlines():
@@ -216,7 +221,8 @@ def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
         if cli != 'agy':
             assert 'thought' in kinds
         answer = [event['data']['text'] for event in events if event['type'] == 'assistant'][-1]
-        assert answer == f'Hello from fake {cli}. You said: hello offline'
+        # BoxFox adds its tool hints after the user's words.
+        assert answer.startswith(f'Hello from fake {cli}. You said: hello offline')
         assert not any(event['type'] == 'error' for event in events)
         # The second call must use the saved native CLI session, not start a new conversation.
         config = runtime.store.get(sid)['config']
@@ -229,7 +235,7 @@ def test_cli_api_turn_streams_tools_usage_and_resumes(tmp_path, cli):
         assert runtime.store.get(sid)['config']['cliAgentState']['sessions'][cli] == session_before
         final = [event['data']['text'] for event in runtime.store.events(sid)
                  if event['type'] == 'assistant'][-1]
-        assert final == f'Hello from fake {cli}. You said: second offline request'
+        assert final.startswith(f'Hello from fake {cli}. You said: second offline request')
 
     run_cli_harness(tmp_path, scenario)
 
@@ -289,7 +295,7 @@ def test_fake_cli_pr_mode_worktree_and_ship_events(tmp_path, cli):
         await api(client, 'POST', path + '/turns', {'prompt': 'edit offline'})
         assert await wait_idle(runtime, sid) == 'completed'
         _, pr = await api(client, 'GET', path + '/pr')
-        assert (Path(pr['worktree']) / 'fake-task.txt').read_text().strip() == 'edit offline'
+        assert (Path(pr['worktree']) / 'fake-task.txt').read_text().strip().startswith('edit offline')
         assert not (owner / 'fake-task.txt').exists()
         ships = [e['data'] for e in runtime.store.events(sid) if e['type'] == 'pr_ship']
         assert ships == [{'status': 'shipped', 'url': pr['url'], 'number': pr['number']}]

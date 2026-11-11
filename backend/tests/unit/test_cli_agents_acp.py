@@ -1,0 +1,191 @@
+"""ACP agents (Antigravity, OpenCode 2) through cli_agents/acp_shim.py. Local fakes only, no model calls."""
+import asyncio
+import json
+import sys
+
+import pytest
+
+from agentbox.cli_agents import acp_shim
+from agentbox.cli_agents.adapters import AcpAdapter, get_adapter
+from agentbox.delegation.mcp_bridge import Binding, cli_config, supports_mcp
+from test_cli_agents_runner import setup_runner
+
+
+def test_agy_and_opencode_2_use_acp_and_get_boxfox_tools():
+    assert isinstance(get_adapter('agy'), AcpAdapter)
+    assert isinstance(get_adapter('opencode', 'opencode v2.0.32'), AcpAdapter)
+    assert not isinstance(get_adapter('opencode', '1.2.15'), AcpAdapter)
+    assert all(supports_mcp(cli) for cli in ('claude', 'codex', 'agy', 'opencode'))
+
+
+def test_acp_argv_env_and_shim_command():
+    a = get_adapter('agy')
+    args = a.argv(model_id='gemini-3.8-flash', effort='medium', resume_id='c1', mode='auto', add_dirs=['D:\\x'])
+    assert args == ['acp', '--add-dir', 'D:\\x']
+    assert '--add-dir' not in get_adapter('agy').argv(pr_mode=True, add_dirs=['D:\\x'])
+    config = json.loads(a.env('auto')['BOXFOX_ACP'])
+    assert config['model'] == 'gemini-3.8-flash' and config['effort'] == 'medium' and config['resume'] == 'c1'
+    assert config['mode'] == 'auto' and {'browser_click', 'todo_write', 'delegate_task'} <= set(config['allowTools'])
+    wrapped = a.wrap_command(['agy', *args])
+    assert wrapped[0] == sys.executable and wrapped[1].endswith('acp_shim.py') and wrapped[2:4] == ['--', 'agy']
+    # OpenCode 2 decides its own permissions: only full access is honest.
+    oc = get_adapter('opencode', '2.0.32')
+    with pytest.raises(ValueError):
+        oc.argv(mode='ask')
+    oc.argv(model_id='opencode/deepseek-v4.1-flash#high', mode='full-machine')
+    assert json.loads(oc.env('full-machine')['BOXFOX_ACP'])['model'] == 'opencode/deepseek-v4.1-flash'
+    assert json.loads(oc.env('full-machine')['BOXFOX_ACP'])['effort'] == 'high'
+
+
+def test_mcp_server_goes_to_the_shim_not_argv():
+    args, env = cli_config('agy', ['x'], {}, Binding('http://127.0.0.1:1/mcp', 'tok-123'))
+    assert args == ['x'] and 'tok-123' not in json.dumps(args)
+    server = json.loads(env['BOXFOX_ACP_MCP'])[0]
+    assert server['name'] == 'boxfox' and server['args'][0].endswith('mcp_server.py')
+    assert server['env'] == [{'name': 'BOXFOX_DELEGATION_TOKEN', 'value': 'tok-123'}]
+
+
+def test_feed_maps_messages_tools_and_the_end():
+    a = AcpAdapter('agy')
+    up = lambda u: a.feed({'type': 'update', 'update': u})
+    assert a.feed({'type': 'session', 'sessionId': 's1'}) == [] and a.session_id == 's1'
+    assert up({'sessionUpdate': 'agent_thought_chunk', 'content': {'type': 'text', 'text': 'hmm'}}) == [('thought', {'text': 'hmm'})]
+    assert up({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Let me look'}}) == [('assistant_delta', {'text': 'Let me look'})]
+    started = up({'sessionUpdate': 'tool_call', 'toolCallId': 't1', 'title': 'browser_snapshot', 'kind': 'other', 'status': 'pending', 'rawInput': {}})
+    assert started == [('tool_start', {'id': 't1', 'name': 'browser_snapshot', 'args': {}})]
+    ended = up({'sessionUpdate': 'tool_call_update', 'toolCallId': 't1', 'status': 'completed',
+                'content': [{'type': 'content', 'content': {'type': 'text', 'text': '- button "Save"'}}]})
+    assert ended == [('tool_end', {'id': 't1', 'name': 'browser_snapshot', 'result': '- button "Save"'})]
+    # BoxFox keeps the to-do list: the agent's own to-do tool is not shown.
+    assert up({'sessionUpdate': 'tool_call', 'toolCallId': 't2', 'title': 'mcp_boxfox_todo_write', 'status': 'completed'}) == []
+    assert up({'sessionUpdate': 'plan', 'entries': []}) == []
+    # After a tool, the reply goes on as a new part.
+    assert up({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Done'}}) == [('assistant_delta', {'text': 'Done'})]
+    assert a.text == 'Let me lookDone' and a.step_text == 'Done'
+    events = a.feed({'type': 'done', 'stopReason': 'end_turn', 'usage': {'inputTokens': 10, 'outputTokens': 3, 'cachedReadTokens': 4}})
+    assert ('usage', {'prompt_tokens': 10, 'completion_tokens': 3, 'total_tokens': 13, 'prompt_tokens_details': {'cached_tokens': 4}}) in events
+    assert a.completed and not a.failed
+
+
+@pytest.mark.parametrize('reason', ['refusal', 'cancelled', None])
+def test_a_turn_that_did_not_end_normally_fails(reason):
+    a = AcpAdapter('agy')
+    a.feed({'type': 'done', 'stopReason': reason})
+    assert a.failed and not a.completed
+    b = AcpAdapter('agy')
+    b.feed({'type': 'error', 'message': 'secret-key-123 leaked'})
+    assert b.failed and 'secret' not in b.error
+
+
+class FakeAgent:
+    def __init__(self, mode, tools=()):
+        self.config = {'mode': mode, 'allowTools': list(tools)}
+        self.calls = []
+
+    def request(self, method, params, timeout=None):
+        self.calls.append((method, params))
+        return {}
+
+
+OPTIONS = [{'optionId': 'a1', 'kind': 'allow_once'}, {'optionId': 'a2', 'kind': 'allow_always'},
+           {'optionId': 'r1', 'kind': 'reject_once'}]
+
+
+@pytest.mark.parametrize('mode, kind, title, allowed', [
+    ('ask', 'read', 'Read file', True),
+    ('ask', 'edit', 'Edit main.py', False),
+    ('ask', 'execute', 'Run rm -rf', False),
+    ('ask', 'other', 'browser_click', True),
+    ('auto', 'edit', 'Edit main.py', True),
+    ('auto', 'execute', 'Run tests', False),
+    ('full-machine', 'execute', 'Run tests', True),
+])
+def test_permission_answers_follow_the_mode(mode, kind, title, allowed, capsys):
+    agent = FakeAgent(mode, ['browser_click'])
+    outcome = acp_shim.Agent.decide(agent, {'toolCall': {'kind': kind, 'title': title}, 'options': OPTIONS})
+    assert outcome == {'outcome': 'selected', 'optionId': 'a1' if allowed else 'r1'}
+    assert json.loads(capsys.readouterr().out.strip())['allowed'] is allowed
+
+
+def test_model_choice_uses_level_ids_or_options_and_fails_closed():
+    session = {'models': {'availableModels': [{'modelId': 'gemini-3.8-flash-medium'}, {'modelId': 'gemini-3.8-flash-high'}]}}
+    agent = FakeAgent('ask')
+    assert acp_shim.choose_model(agent, 's', session, 'gemini-3.8-flash', 'high')
+    assert agent.calls == [('session/set_model', {'sessionId': 's', 'modelId': 'gemini-3.8-flash-high'})]
+    options = {'configOptions': [
+        {'id': 'model', 'category': 'model', 'options': [{'value': 'opencode/deepseek-v4.1-flash'}]},
+        {'id': 'variant', 'category': 'thought_level', 'options': [{'value': 'high'}]}]}
+    agent = FakeAgent('full-machine')
+    assert acp_shim.choose_model(agent, 's', options, 'opencode/deepseek-v4.1-flash', 'high')
+    assert [c[1]['configId'] for c in agent.calls] == ['model', 'variant']
+    # Not offered: no silent fallback to another (maybe pricier) model.
+    assert not acp_shim.choose_model(FakeAgent('ask'), 's', session, 'claude-opus-5-5', None)
+
+
+FAKE_ACP_AGENT = r'''
+import json, os, sys
+log = open(os.environ['FAKE_LOG'], 'a', encoding='utf-8')
+def send(m): sys.stdout.write(json.dumps(m) + '\n'); sys.stdout.flush()
+assert sys.argv[1] == 'acp', sys.argv
+for raw in sys.stdin:
+    m = json.loads(raw)
+    log.write(json.dumps({'method': m.get('method'), 'params': m.get('params'), 'result': m.get('result')}) + '\n'); log.flush()
+    if 'method' not in m:
+        continue
+    method, p, i = m['method'], m.get('params') or {}, m.get('id')
+    if method == 'initialize':
+        send({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}})
+    elif method in ('session/new', 'session/load'):
+        if method == 'session/load':
+            # History replay: not part of this turn's output.
+            send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': p['sessionId'], 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD REPLY'}}}})
+        sid = p.get('sessionId', 'acp-native')
+        send({'jsonrpc': '2.0', 'id': i, 'result': {'sessionId': sid, 'models': {'availableModels': [{'modelId': 'gemini-3.8-flash-medium'}], 'currentModelId': 'x'},
+              'modes': {'availableModes': [{'id': 'plan'}, {'id': 'accept-edits'}, {'id': 'auto'}]}}})
+    elif method in ('session/set_model', 'session/set_mode'):
+        send({'jsonrpc': '2.0', 'id': i, 'result': {}})
+    elif method == 'session/prompt':
+        sid = p['sessionId']
+        upd = lambda u: send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid, 'update': u}})
+        upd({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Checking. '}})
+        send({'jsonrpc': '2.0', 'id': 900, 'method': 'session/request_permission', 'params': {'sessionId': sid,
+              'toolCall': {'toolCallId': 'e1', 'kind': 'edit', 'title': 'Edit notes.txt'},
+              'options': [{'optionId': 'yes', 'kind': 'allow_once'}, {'optionId': 'no', 'kind': 'reject_once'}]}})
+        upd({'sessionUpdate': 'tool_call', 'toolCallId': 'b1', 'title': 'browser_snapshot', 'kind': 'other', 'status': 'completed', 'rawInput': {}})
+        upd({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': p['prompt'][0]['text'][:5]}})
+        send({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn', 'usage': {'inputTokens': 5, 'outputTokens': 2}}})
+'''
+
+
+def test_runner_drives_an_acp_agent_with_boxfox_tools_and_resume(tmp_path, monkeypatch):
+    log = tmp_path / 'acp.log'
+    monkeypatch.setenv('FAKE_LOG', str(log))
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, FAKE_ACP_AGENT)
+        try:
+            for turn in range(2):
+                await runner.submit(sid, {'prompt': 'hello there', 'route': {'cli': 'agy', 'modelId': 'gemini-3.8-flash', 'effort': 'medium'}})
+                await runtime.tasks[sid]
+                session = runtime.store.get(sid)
+                assert session['status'] == 'completed', runtime.store.events(sid)[-1]
+                assert session['config']['cliAgentState']['sessions']['agy'] == 'acp-native'
+                assert session['messages'][-1]['content'] == 'Checking. hello'
+            events = runtime.store.events(sid)
+            assert 'OLD REPLY' not in json.dumps(events)
+            assert any(e['type'] == 'tool_start' and e['data']['name'] == 'browser_snapshot' for e in events)
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+    sent = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    methods = [m['method'] for m in sent if m['method']]
+    assert methods.count('session/new') == 1 and methods.count('session/load') == 1
+    new = next(m for m in sent if m['method'] == 'session/new')['params']
+    assert [s['name'] for s in new['mcpServers']] == ['boxfox']
+    assert next(m for m in sent if m['method'] == 'session/set_model')['params']['modelId'] == 'gemini-3.8-flash-medium'
+    # The task's default mode here is "ask": plan mode, and the edit is refused.
+    assert next(m for m in sent if m['method'] == 'session/set_mode')['params']['modeId'] == 'plan'
+    answers = [m['result'] for m in sent if m['method'] is None and m['result'] and 'outcome' in m['result']]
+    assert answers and all(a['outcome'] == {'outcome': 'selected', 'optionId': 'no'} for a in answers)

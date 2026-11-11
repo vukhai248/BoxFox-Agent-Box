@@ -1,8 +1,9 @@
 """Offline JSONL fixtures for the coding CLIs; never executes tools or contacts a model.
 
 Use as ``python fake-coding-cli.py claude|codex|opencode|agy <CLI arguments>``.
-Prompts arrive on stdin (agy: final argv item), as in the real runner. ``slow`` leaves
-the process alive for Stop tests; ``fail`` returns a deterministic nonzero exit.
+Prompts arrive on stdin (agy print mode: final argv item), as in the real runner. ``slow``
+leaves the process alive for Stop tests; ``fail`` returns a deterministic nonzero exit.
+``agy acp`` speaks the Agent Client Protocol on stdio, as BoxFox runs Antigravity now.
 """
 from __future__ import annotations
 
@@ -96,12 +97,93 @@ def agy(session, thought, answer, fail):
                 'cache_read_tokens': 0, 'total_tokens': 34})
 
 
+def answer_for(cli, prompt):
+    """The canned reply and flags for a prompt (shared by the JSONL and ACP fakes)."""
+    fail = bool(re.search(r'\bfail\b', prompt, re.IGNORECASE))
+    slow = bool(re.search(r'\bslow\b', prompt, re.IGNORECASE))
+    answer = f'Hello from fake {cli}. You said: {prompt}'
+    review = prompt.startswith('BOXFOX_PR_REVIEW') or prompt == 'review'
+    describe = prompt.startswith('BOXFOX_PR_DESCRIBE')
+    if describe:
+        fail = slow = False
+        answer = json.dumps({'sections': {'Summary': 'Update the offline task.',
+                                          'Changes': '- Update fake-task.txt.'}})
+    if review:
+        fail = slow = False
+        answer = json.dumps({'findings': [{'file': 'fake-task.txt', 'line': 1, 'severity': 'high',
+                             'confidence': 'high', 'summary': 'Canned offline bug',
+                             'failure': 'The fake task fails on empty input.'}], 'verdict': 'fix'})
+    return answer, fail, slow, review, describe
+
+
+def pr_fixture(prompt, review, describe):
+    # Opt-in PR fixture: only the harness runner enables this inside its isolated tree.
+    if (not review and not describe and os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd())
+            and (re.search(r'\bedit\b', prompt, re.I) or prompt.startswith('Fix these high-confidence'))):
+        task_prompt = prompt.split('\n\nBoxFox PR mode:')[0]
+        (Path.cwd() / 'fake-task.txt').write_text(task_prompt + '\n', encoding='utf-8')
+
+
+def agy_acp():
+    """Antigravity over ACP: initialize, sessions, model/mode choice, one prompt at a time."""
+    def send(message):
+        sys.stdout.write(json.dumps(message, ensure_ascii=True) + '\n')
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            continue
+        method, params, rid = message.get('method'), message.get('params') or {}, message.get('id')
+        if method is None:
+            continue
+        if method == 'initialize':
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}})
+        elif method in ('session/new', 'session/load'):
+            sid = params.get('sessionId') or str(uuid.uuid4())
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {
+                'sessionId': sid,
+                'models': {'availableModels': [{'modelId': m} for m in ('gemini-3.8-flash-high', 'gemini-4-argon-high', 'sonnet', 'default')]},
+                'modes': {'availableModes': [{'id': 'plan'}, {'id': 'accept-edits'}, {'id': 'auto'}]}}})
+        elif method in ('session/set_model', 'session/set_mode', 'session/set_config_option'):
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {}})
+        elif method == 'session/prompt':
+            sid = params.get('sessionId')
+            prompt = ''.join(b.get('text', '') for b in params.get('prompt') or [] if isinstance(b, dict)).strip()
+            answer, fail, slow, review, describe = answer_for('agy', prompt)
+
+            def update(u):
+                send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': sid, 'update': u}})
+
+            update({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Reading the offline request.\n'}})
+            if slow and not fail:
+                time.sleep(60)
+            if fail:
+                print('FAKE_CLI_FAILURE: agy was asked to fail', file=sys.stderr, flush=True)
+                send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'refusal'}})
+                continue
+            update({'sessionUpdate': 'tool_call', 'toolCallId': 'fake-read', 'title': 'read_file', 'kind': 'read',
+                    'status': 'in_progress', 'rawInput': {'Path': 'README.md'}})
+            update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'fake-read', 'status': 'completed',
+                    'content': [{'type': 'content', 'content': {'type': 'text', 'text': '# Fake workspace'}}]})
+            update({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': answer}})
+            pr_fixture(prompt, review, describe)
+            send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn',
+                  'usage': {'inputTokens': 21, 'outputTokens': 13, 'thoughtTokens': 2, 'cachedReadTokens': 0, 'totalTokens': 34}}})
+        elif rid is not None:
+            send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'not supported'}})
+    return 0
+
+
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] not in ('claude', 'codex', 'opencode', 'agy'):
         print('Expected fake CLI identity: claude, codex, opencode or agy', file=sys.stderr)
         return 2
     cli = args.pop(0)
+    if cli == 'agy' and args[:1] == ['acp']:
+        return agy_acp()
     prompt_arg = None
     if cli == 'agy':
         # Like the real agy, the prompt is the value attached to -p (`-p=<prompt>`).
@@ -158,21 +240,8 @@ def main(argv=None):
     if cli == 'codex' and 'resume' in args:
         session = option(args, 'resume')
     session = session or str(uuid.uuid4())
-    fail = bool(re.search(r'\bfail\b', prompt, re.IGNORECASE))
-    slow = bool(re.search(r'\bslow\b', prompt, re.IGNORECASE))
     thought = 'Thinking about the offline request.'
-    answer = f'Hello from fake {cli}. You said: {prompt}'
-    review = prompt.startswith('BOXFOX_PR_REVIEW') or prompt == 'review'
-    describe = prompt.startswith('BOXFOX_PR_DESCRIBE')
-    if describe:
-        fail = slow = False
-        answer = json.dumps({'sections': {'Summary': 'Update the offline task.',
-                                          'Changes': '- Update fake-task.txt.'}})
-    if review:
-        fail = slow = False
-        answer = json.dumps({'findings': [{'file': 'fake-task.txt', 'line': 1, 'severity': 'high',
-                             'confidence': 'high', 'summary': 'Canned offline bug',
-                             'failure': 'The fake task fails on empty input.'}], 'verdict': 'fix'})
+    answer, fail, slow, review, describe = answer_for(cli, prompt)
     # Emit early reasoning before waiting so integration tests can stop a live process.
     {'claude': claude, 'codex': codex, 'opencode': opencode, 'agy': agy}[cli](
         session, thought, answer, fail or slow)
@@ -194,11 +263,7 @@ def main(argv=None):
             emit({'type': 'error', 'sessionID': session, 'error': {'message': message}})
         print(message, file=sys.stderr, flush=True)
         return 1
-    # Opt-in PR fixture: only the harness runner enables this inside its isolated tree.
-    if (not review and not describe and os.environ.get('BOXFOX_PR_WORKTREE') == str(Path.cwd())
-            and (re.search(r'\bedit\b', prompt, re.I) or prompt.startswith('Fix these high-confidence'))):
-        task_prompt = prompt.split('\n\nBoxFox PR mode:')[0]
-        (Path.cwd() / 'fake-task.txt').write_text(task_prompt + '\n', encoding='utf-8')
+    pr_fixture(prompt, review, describe)
     usage = {'input_tokens': 21, 'output_tokens': 13}
     if cli == 'claude':
         emit({'type': 'result', 'subtype': 'success', 'session_id': session, 'is_error': False,

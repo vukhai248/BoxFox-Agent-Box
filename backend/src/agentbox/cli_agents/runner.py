@@ -217,6 +217,8 @@ class CliRunner:
                     args += [f'-p={turn_prompt}']
                 env = dict(os.environ)
                 env.update(adapter.env(mode, pr_mode=pr_mode))
+                if hasattr(adapter, 'wrap_command'):
+                    args = adapter.wrap_command(args)
             except ValueError:
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             config['route'] = route

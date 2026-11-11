@@ -104,7 +104,7 @@ def test_connection_models_disabled_turn_and_deleted_project(tmp_path):
         assert models['defaultModel'] in [row['id'] for row in models['models']]
         status, models = await request('GET', 'cli-agents/claude/models')
         assert status == 200 and models['source'] == 'static'
-        assert [row['id'] for row in models['models']] == ['fable', 'opus', 'sonnet', 'haiku']
+        assert [row['id'] for row in models['models']] == ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']
         status, models = await request('GET', 'cli-agents/agy/models')
         assert status == 200 and models['models'] and models['efforts'] == ['high']
         status, _ = await request('POST', f'sessions/{sid}/turns', {'prompt': 'offline'})
@@ -185,6 +185,32 @@ if args == ['--version']:
     sys.exit(0)
 if args == ['--help']:
     print('--effort <level> (low, medium, high)')
+    sys.exit(0)
+if args[:1] == ['acp']:
+    # Antigravity over ACP (through BoxFox's shim): read-only plan mode in an empty folder.
+    assert os.listdir('.') == []
+    def send(m): sys.stdout.write(json.dumps(m) + '\\n'); sys.stdout.flush()
+    mode = None
+    for raw in sys.stdin:
+        m = json.loads(raw)
+        method, p, i = m.get('method'), m.get('params') or {}, m.get('id')
+        if method == 'initialize':
+            send({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {}}})
+        elif method == 'session/new':
+            assert [s['name'] for s in p['mcpServers']] == []
+            send({'jsonrpc': '2.0', 'id': i, 'result': {'sessionId': 'probe', 'models': {'availableModels': [{'modelId': 'sonnet-high'}]},
+                  'modes': {'availableModes': [{'id': 'plan'}, {'id': 'auto'}]}}})
+        elif method == 'session/set_model':
+            assert p['modelId'] == 'sonnet-high'
+            send({'jsonrpc': '2.0', 'id': i, 'result': {}})
+        elif method == 'session/set_mode':
+            mode = p['modeId']
+            send({'jsonrpc': '2.0', 'id': i, 'result': {}})
+        elif method == 'session/prompt':
+            assert mode == 'plan'
+            assert p['prompt'][0]['text'] == 'Reply with exactly: OK'
+            send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'probe', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OK'}}}})
+            send({'jsonrpc': '2.0', 'id': i, 'result': {'stopReason': 'end_turn'}})
     sys.exit(0)
 prompt = sys.argv[-1][3:] if sys.argv[-1].startswith('-p=') else sys.stdin.read()
 assert prompt == 'Reply with exactly: OK'

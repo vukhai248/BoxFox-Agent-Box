@@ -15,7 +15,9 @@ Explicit full-machine uses a private server so tools stay in this process tree.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
+import sys
 import uuid
 from typing import Any
 
@@ -371,101 +373,6 @@ class CodexAdapter(Adapter):
         return []
 
 
-class AgyAdapter(Adapter):
-    # Print mode accepts the prompt as an argument. Stdin stream-json is a
-    # different, multi-turn protocol; do not send a plain prompt through it.
-    prompt_in_argv = True
-
-    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
-        self._mode(mode)
-        args = ['--output-format', 'stream-json']
-        if mode == 'full-machine':
-            args += ['--dangerously-skip-permissions']
-        else:
-            args += ['--mode', 'accept-edits' if mode == 'auto' else 'plan']
-        if model_id:
-            # Grouped models (see models.parse_agy) carry the level as effort: gemini-4-argon + high.
-            levels = ('low', 'medium', 'high')
-            if effort in levels and not model_id.endswith(tuple('-' + lv for lv in levels)):
-                model_id = f'{model_id}-{effort}'
-            args += ['--model', model_id]
-        if resume_id:
-            args += ['--conversation', resume_id]
-        if not pr_mode:
-            for d in add_dirs or ():
-                if d:
-                    args += ['--add-dir', str(d)]
-        # No shell allow rules: print mode may soft-deny commands, even in plan.
-        return args
-
-    def _agy_usage(self, raw: Any) -> list[Event]:
-        if not isinstance(raw, dict) or not raw:
-            return []
-        self._usage({**raw, 'cached_input_tokens': raw.get('cache_read_tokens')})
-        # Agy's output count includes thinking; cache reads are part of input.
-        if _count(raw.get('thinking_tokens')):
-            self.usage['completion_tokens_details'] = {'reasoning_tokens': raw['thinking_tokens']}
-        if isinstance(raw.get('total_tokens'), int) and not isinstance(raw['total_tokens'], bool):
-            self.usage['total_tokens'] = _count(raw['total_tokens'])
-        return [('usage', dict(self.usage))]
-
-    def feed(self, event: dict) -> list[Event]:
-        kind = event.get('event')
-        payload = _obj(event.get('step_update')) if kind == 'step_update' else _obj(event.get('result'))
-        native = payload.get('conversation_id') or event.get('conversation_id')
-        cid = self._internal_native.get(native) if isinstance(native, str) else None
-        if cid:
-            return self._internal_log(cid, event)
-        if kind == 'step_update':
-            info = _obj(payload.get('subagent_info'))
-            entries = info.get('subagents')
-            key = str(payload.get('step_index'))
-            if isinstance(entries, list):
-                events = []
-                ids = self._subagent_steps.setdefault(key, [])
-                for entry in entries:
-                    if not isinstance(entry, dict) or not isinstance(entry.get('conversation_id'), str):
-                        continue
-                    cid = entry['conversation_id']
-                    events += self._internal_start(cid, entry.get('type_name'), entry.get('role'), 'agy', cid)
-                    if cid not in ids:
-                        ids.append(cid)
-                if payload.get('state') == 'DONE':
-                    for cid in ids:
-                        events += self._internal_end(cid)
-                return events
-            if key in self._subagent_steps and payload.get('state') == 'DONE':
-                return [event for cid in self._subagent_steps[key] for event in self._internal_end(cid)]
-        if kind == 'init':
-            self._session(event.get('conversation_id'))
-        elif kind == 'step_update':
-            step = _obj(event.get('step_update'))
-            self._session(step.get('conversation_id'))
-            events: list[Event] = []
-            index = step.get('step_index')
-            if step.get('step_type') == 'agent_response':
-                events += self._text(str(index), step.get('text_delta'), delta=True)
-            elif step.get('step_type') == 'tool' and index is not None:
-                info = _obj(step.get('tool_info'))
-                events += self._tool(str(index), step.get('tool_name') or info.get('name') or 'tool',
-                                     info.get('parameters', {}), info.get('output'),
-                                     ended=step.get('state') == 'DONE')
-            return events + self._agy_usage(step.get('usage'))
-        elif kind == 'result':
-            result = _obj(event.get('result'))
-            self._session(result.get('conversation_id'))
-            events = self._agy_usage(result.get('usage'))
-            if result.get('status') != 'SUCCESS':
-                return events + self._failure()
-            self.completed = not self.failed
-            if not self.text:
-                events = self._text('result', result.get('response')) + events
-            return events
-        elif kind == 'error':
-            return self._failure()
-        return []
-
-
 class OpenCodeAdapter(Adapter):
     def __init__(self, version: str | None = None) -> None:
         super().__init__()
@@ -552,8 +459,124 @@ class OpenCodeAdapter(Adapter):
         return []
 
 
+def _acp_text(content: Any) -> str:
+    """Text of an ACP content block or list of tool-call contents."""
+    if isinstance(content, dict):
+        if content.get('type') == 'text':
+            return str(content.get('text') or '')
+        if content.get('type') == 'content':
+            return _acp_text(content.get('content'))
+        if content.get('type') == 'diff':
+            return f"Edited {content.get('path', 'a file')}"
+        return ''
+    if isinstance(content, list):
+        return '\n'.join(t for t in (_acp_text(c) for c in content) if t)
+    return ''
+
+
+class AcpAdapter(Adapter):
+    """Agents run over the Agent Client Protocol through acp_shim.py (Antigravity, OpenCode 2).
+
+    ACP hands BoxFox's MCP tools to each session (print modes of these CLIs take none), and the
+    shim answers permission requests by BoxFox's mode. The shim prints the lines fed here.
+    """
+
+    def __init__(self, cli: str, version: str | None = None) -> None:
+        super().__init__()
+        self.cli = cli
+        self._config: dict[str, Any] = {}
+        # Text after a tool call is a new part of the reply.
+        self._segment = 0
+        self._inputs: dict[str, Any] = {}
+        # OpenCode 2 cannot be held to a narrower mode: its own config allows tools without asking.
+        self._full_only = cli == 'opencode'
+
+    def _check(self, mode: str) -> None:
+        self._mode(mode)
+        if self._full_only and mode != 'full-machine':
+            raise ValueError('OpenCode runtime permission overrides are unsupported; choose Claude/Codex for restricted permissions.')
+
+    def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
+        self._check(mode)
+        model = model_id
+        if self.cli == 'opencode' and model and '#' in model:
+            model, _, variant = model.partition('#')
+            effort = effort or variant
+        self._config = {'model': model or None, 'effort': effort or None, 'resume': resume_id or None, 'mode': mode}
+        args = ['acp']
+        if self.cli == 'agy' and not pr_mode:
+            for d in add_dirs or ():
+                if d:
+                    args += ['--add-dir', str(d)]
+        return args
+
+    def env(self, mode: str = 'ask', *, pr_mode=False) -> dict[str, str]:
+        self._check(mode)
+        from ..browser_bridge import TOOL_NAMES
+        own = ['delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *TOOL_NAMES]
+        return {'BOXFOX_ACP': json.dumps({**self._config, 'mode': mode, 'allowTools': own})}
+
+    def wrap_command(self, args: list[str]) -> list[str]:
+        """The agent runs under the shim, which speaks ACP to it and JSON lines to the runner."""
+        return [sys.executable, str(Path(__file__).with_name('acp_shim.py')), '--', *args]
+
+    def feed(self, event: dict) -> list[Event]:
+        kind = event.get('type')
+        if kind == 'session':
+            self._session(event.get('sessionId'))
+            return []
+        if kind == 'error':
+            return self._failure()
+        if kind == 'done':
+            events: list[Event] = []
+            usage = _obj(event.get('usage'))
+            if usage:
+                events += self._usage({'input_tokens': usage.get('inputTokens', usage.get('input_tokens')),
+                                       'output_tokens': usage.get('outputTokens', usage.get('output_tokens')),
+                                       'cached_input_tokens': usage.get('cachedReadTokens', usage.get('cached_input_tokens'))})
+            if event.get('stopReason') in ('end_turn', 'max_tokens', 'max_turn_requests'):
+                self.completed = not self.failed
+            else:
+                events += self._failure()
+            return events
+        if kind != 'update':
+            return []
+        update = _obj(event.get('update'))
+        what = update.get('sessionUpdate')
+        if what in ('agent_message_chunk', 'agent_thought_chunk'):
+            thought = what == 'agent_thought_chunk'
+            return self._text(f"{'t' if thought else 'm'}{self._segment}", _acp_text(update.get('content')),
+                              thought=thought, delta=True)
+        if what in ('tool_call', 'tool_call_update'):
+            tool_id = str(update.get('toolCallId') or '')
+            if not tool_id:
+                return []
+            name = str(update.get('title') or self._tools.get(tool_id) or update.get('kind') or 'tool')
+            if _is_todo_tool(name) or 'todo_write' in name or 'todo_read' in name:
+                # BoxFox keeps the to-do list; the CLI's own list is not shown as a tool.
+                return []
+            if 'rawInput' in update:
+                self._inputs[tool_id] = update['rawInput']
+            status = update.get('status')
+            ended = status in ('completed', 'failed')
+            result: Any = update.get('rawOutput') if 'rawOutput' in update else _acp_text(update.get('content')) or None
+            if status == 'failed' and result is None:
+                result = {'error': 'failed'}
+            fresh = tool_id not in self._tools
+            events = self._tool(tool_id, name, self._inputs.get(tool_id, {}), result, ended=ended)
+            if fresh:
+                self._segment += 1
+            return events
+        return []
+
+
 def get_adapter(cli: str, version: str | None = None) -> Adapter:
-    adapters = {'claude': ClaudeAdapter, 'codex': CodexAdapter, 'opencode': OpenCodeAdapter, 'agy': AgyAdapter}
+    adapters = {'claude': ClaudeAdapter, 'codex': CodexAdapter, 'opencode': OpenCodeAdapter, 'agy': AcpAdapter}
     if cli not in adapters:
         raise ValueError('Unsupported CLI agent')
-    return OpenCodeAdapter(version) if cli == 'opencode' else adapters[cli]()
+    if cli == 'agy':
+        return AcpAdapter('agy')
+    if cli == 'opencode':
+        # OpenCode 1 takes BoxFox's tools in its config; OpenCode 2 only through ACP.
+        return OpenCodeAdapter(version) if re.match(r'^(?:opencode\s+)?v?1\.', version or '', re.I) else AcpAdapter('opencode', version)
+    return adapters[cli]()

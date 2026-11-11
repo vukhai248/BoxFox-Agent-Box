@@ -171,6 +171,9 @@ async def probe(runtime_or_scanner: Any, cli: str, body: Any = None, *,
         args = list(command) + list(argv)
         if adapter.prompt_in_argv:
             args.append('-p=' + PROMPT)
+        if hasattr(adapter, 'wrap_command'):
+            # ACP agents (Antigravity, OpenCode 2) run under BoxFox's shim.
+            args = adapter.wrap_command(args)
 
         with tempfile.TemporaryDirectory(prefix='boxfox-cli-probe-') as tmp:
             cwd = Path(tmp)

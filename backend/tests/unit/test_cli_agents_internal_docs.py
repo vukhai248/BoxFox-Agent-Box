@@ -25,22 +25,3 @@ def test_opencode_documented_task_tool_has_lifecycle_and_result_log():
         'part': {'callID': 'task-1', 'tool': 'task', 'state': {'status': 'completed'}}}))
 
 
-def test_agy_documented_subagent_info_routes_child_conversation():
-    adapter = get_adapter('agy')
-    adapter.feed({'event': 'init', 'conversation_id': 'main'})
-    start = adapter.feed({'event': 'step_update', 'step_update': {
-        'conversation_id': 'main', 'step_index': 1, 'state': 'ACTIVE', 'step_type': 'tool',
-        'subagent_info': {'subagents': [{'type_name': 'explore', 'role': 'Find tests',
-                                       'conversation_id': 'inner', 'log_uri': 'do-not-read'}]}}})
-    assert any(kind == 'child' and data['sessionId'] == 'inner' and data['status'] == 'started'
-               for kind, data in start)
-    nested = adapter.feed({'event': 'step_update', 'step_update': {
-        'conversation_id': 'inner', 'step_index': 0, 'state': 'DONE',
-        'step_type': 'agent_response', 'text_delta': 'Private'}})
-    assert [kind for kind, _ in nested] == ['child_event']
-    assert not adapter.text and adapter.session_id == 'main'
-    end = adapter.feed({'event': 'step_update', 'step_update': {
-        'conversation_id': 'main', 'step_index': 1, 'state': 'DONE', 'step_type': 'tool',
-        'subagent_info': {'subagents': [{'type_name': 'explore', 'role': 'Find tests',
-                                       'conversation_id': 'inner'}]}}})
-    assert any(kind == 'child' and data['status'] == 'completed' for kind, data in end)

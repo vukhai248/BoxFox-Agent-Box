@@ -150,6 +150,16 @@ def codex_model(path):
     return None
 
 
+# Claude Code takes full model ids (or the short aliases older BoxFox builds saved). Cheapest
+# first, so a fallback never lands on the most expensive model.
+CLAUDE_MODELS = (
+    ('claude-haiku-5-5', 'Claude Haiku 5.5', 'haiku'),
+    ('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'sonnet'),
+    ('claude-opus-5-5', 'Claude Opus 5.5', 'opus'),
+    ('claude-fable-5-2', 'Claude Fable 5.2', 'fable'),
+)
+
+
 class ModelCatalog:
     def __init__(self, scanner, *, codex_config=None):
         self.scanner = scanner
@@ -211,8 +221,8 @@ class ModelCatalog:
         elif cli == 'claude':
             source = 'static'
             efforts = claude_efforts(await self._output(cli, ['--help']))
-            rows = [{'id': mid, 'label': 'Claude ' + mid.title(), 'efforts': list(efforts)}
-                    for mid in ('fable', 'opus', 'sonnet', 'haiku')]
+            rows = [{'id': mid, 'label': label, 'efforts': list(efforts), 'aliases': [alias]}
+                    for mid, label, alias in CLAUDE_MODELS]
         elif cli == 'opencode':
             try:
                 output = await self._output(cli, ['models', '--verbose'])

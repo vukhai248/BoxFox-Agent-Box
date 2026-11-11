@@ -114,9 +114,11 @@ def test_codex_successful_empty_catalog_does_not_use_static_fallback(tmp_path):
 ])
 def test_claude_aliases_and_help_efforts(tmp_path, help_text, efforts):
     result = asyncio.run(scanner(tmp_path, 'claude', '', help_text=help_text).models('claude'))
-    assert result == {'models': [{'id': mid, 'label': label, 'efforts': efforts} for mid, label in
-                                [('fable', 'Claude Fable'), ('opus', 'Claude Opus'),
-                                 ('sonnet', 'Claude Sonnet'), ('haiku', 'Claude Haiku')]],
+    assert result == {'models': [{'id': mid, 'label': label, 'efforts': efforts, 'aliases': [alias]} for mid, label, alias in
+                                [('claude-haiku-5-5', 'Claude Haiku 5.5', 'haiku'),
+                                 ('claude-sonnet-5-5', 'Claude Sonnet 5.5', 'sonnet'),
+                                 ('claude-opus-5-5', 'Claude Opus 5.5', 'opus'),
+                                 ('claude-fable-5-2', 'Claude Fable 5.2', 'fable')]],
                       'efforts': efforts, 'defaultModel': None, 'source': 'static'}
 
 
@@ -225,9 +227,3 @@ def test_agy_levels_group_into_one_model_with_efforts():
     ]
 
 
-def test_agy_effort_selects_level_model():
-    from agentbox.cli_agents.adapters import AgyAdapter
-    argv = AgyAdapter().argv('gemini-4-argon', effort='high')
-    assert argv[argv.index('--model') + 1] == 'gemini-4-argon-high'
-    argv = AgyAdapter().argv('gemini-4-argon-low', effort='high')
-    assert argv[argv.index('--model') + 1] == 'gemini-4-argon-low'

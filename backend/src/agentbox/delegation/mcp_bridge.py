@@ -23,9 +23,12 @@ class Binding:
 
 
 def supports_mcp(cli, version=None):
-    if cli in ('claude', 'codex'):
-        return True
-    return cli == 'opencode' and bool(re.search(r'(?:^|\s)v?1\.', version or ''))
+    # Antigravity and OpenCode 2 get them through ACP (cli_agents/acp_shim.py), OpenCode 1 in its config.
+    return cli in ('claude', 'codex', 'agy', 'opencode')
+
+
+def _acp(cli, version):
+    return cli == 'agy' or (cli == 'opencode' and not re.search(r'(?:^|\s)v?1\.', version or ''))
 
 
 def cli_config(cli, args, env, binding, *, version=None, timeout=None):
@@ -56,6 +59,10 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
         # tools only reach this task's in-app browser (navigation is checked by BoxFox), so allow them.
         for tool in ('todo_write', 'todo_read', *BROWSER_TOOL_NAMES):
             args += ['-c', f'mcp_servers.boxfox.tools.{tool}.approval_mode="approve"']
+    elif _acp(cli, version):
+        # ACP: the shim hands this server to the session; the token stays out of argv.
+        env['BOXFOX_ACP_MCP'] = json.dumps([{'name': 'boxfox', 'command': command, 'args': server_args,
+                                             'env': [{'name': 'BOXFOX_DELEGATION_TOKEN', 'value': binding.token}]}])
     elif cli == 'opencode':
         config = json.loads(env.get('OPENCODE_CONFIG_CONTENT', '{}'))
         config.setdefault('mcp', {})['boxfox'] = {'type': 'local', 'command': [command, *server_args],
