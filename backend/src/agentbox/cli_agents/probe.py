@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 import json
+import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -20,6 +23,30 @@ PROMPT = 'Reply with exactly: OK'
 TIMEOUT = 60
 OUTPUT_LIMIT = 64 * 1024
 REPLY_LIMIT = 200
+_CLEANUP_TIMEOUT = 3.0
+_log = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _probe_directory():
+    # No TemporaryDirectory finalizer: a lingering Windows handle must not
+    # replace the probe result with a cleanup exception, now or at GC time.
+    path = tempfile.mkdtemp(prefix='boxfox-cli-probe-')
+    try:
+        yield path
+    finally:
+        deadline = time.monotonic() + _CLEANUP_TIMEOUT
+        while True:
+            try:
+                shutil.rmtree(path)
+                break
+            except FileNotFoundError:
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    _log.debug('CLI probe cleanup deferred for %s', path, exc_info=True)
+                    break
+                await asyncio.sleep(0.1)
 
 _ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
 _CONTROL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
@@ -175,7 +202,7 @@ async def probe(runtime_or_scanner: Any, cli: str, body: Any = None, *,
             # ACP agents (Antigravity, OpenCode 2) run under BoxFox's shim.
             args = adapter.wrap_command(args)
 
-        with tempfile.TemporaryDirectory(prefix='boxfox-cli-probe-') as tmp:
+        async with _probe_directory() as tmp:
             cwd = Path(tmp)
             env = {**os.environ, **extra_env, 'PWD': str(cwd)}
             for key in ('OLDPWD', 'INIT_CWD', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE',
@@ -256,7 +283,7 @@ async def probe(runtime_or_scanner: Any, cli: str, body: Any = None, *,
                 return {'ok': False, 'code': 'CLI_AGENT_UNAVAILABLE', 'message': 'CLI not found.'}
             finally:
                 if process is not None:
-                    await terminate_tree(process)
+                    await terminate_tree(process, acp=hasattr(adapter, 'wrap_command'))
                 for reader in readers:
                     if not reader.done():
                         reader.cancel()

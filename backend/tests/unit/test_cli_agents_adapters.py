@@ -127,6 +127,87 @@ def test_claude_partial_stream_reconciles_snapshots_without_losing_repeated_step
     assert a.usage == {'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8}
 
 
+def claude_streamed_message(stream_id, snapshot_id, text='OK', thinking=False, snapshot_text=None):
+    events = [{'type': 'stream_event', 'event': {'type': 'message_start',
+               'message': {'role': 'assistant', **({'id': stream_id} if stream_id else {})}}}]
+    if thinking:
+        if thinking == 'redacted':
+            blocks = [{'type': 'content_block_start', 'index': 0,
+                       'content_block': {'type': 'redacted_thinking', 'data': 'opaque'}}]
+        else:
+            blocks = [
+                {'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'thinking', 'thinking': ''}},
+                {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'thinking_delta', 'thinking': 'Consider'}},
+            ]
+        blocks.append({'type': 'content_block_stop', 'index': 0})
+        events += [{'type': 'stream_event', 'event': event} for event in blocks]
+    index = int(bool(thinking))
+    events += [{'type': 'stream_event', 'event': event} for event in [
+        {'type': 'content_block_start', 'index': index, 'content_block': {'type': 'text', 'text': ''}},
+        {'type': 'content_block_delta', 'index': index, 'delta': {'type': 'text_delta', 'text': text}},
+        {'type': 'content_block_stop', 'index': index},
+        {'type': 'message_stop'},
+    ]]
+    events.append({'type': 'assistant', 'message': {'id': snapshot_id, 'role': 'assistant',
+                   'content': [{'type': 'text', 'text': text if snapshot_text is None else snapshot_text}]}})
+    return events
+
+
+@pytest.mark.parametrize('stream_id,snapshot_id,thinking', [
+    (None, 'msg-real', False),
+    ('msg-real', 'msg-real', 'redacted'),
+    ('msg-real', 'msg-real', True),
+    ('msg-stream', 'msg-real', True),
+    ('msg-real', 'msg-real', False),
+])
+def test_claude_stream_snapshot_and_result_emit_ok_once(stream_id, snapshot_id, thinking):
+    adapter = get_adapter('claude')
+    sequence = [{'type': 'system', 'subtype': 'init', 'session_id': 'session'}]
+    sequence += claude_streamed_message(stream_id, snapshot_id, thinking=thinking)
+    sequence += [sequence[-1], {'type': 'result', 'subtype': 'success', 'result': 'OK'}]
+    outputs = [output for event in sequence for output in adapter.feed(event)]
+    assert adapter.text == 'OK'
+    assert ''.join(data['text'] for kind, data in outputs if kind == 'assistant_delta') == 'OK'
+    assert adapter.completed
+
+
+def test_claude_distinct_streamed_messages_keep_paragraphs():
+    adapter = get_adapter('claude')
+    sequence = [{'type': 'system', 'subtype': 'init', 'session_id': 'session'}]
+    sequence += claude_streamed_message(None, 'msg-first', 'First', thinking=True)
+    sequence += claude_streamed_message(None, 'msg-second', 'Second')
+    sequence += [{'type': 'result', 'subtype': 'success', 'result': 'Second'}]
+    outputs = [output for event in sequence for output in adapter.feed(event)]
+    assert adapter.text == 'First\n\nSecond'
+    assert ''.join(data['text'] for kind, data in outputs if kind == 'assistant_delta') == 'First\n\nSecond'
+
+
+@pytest.mark.parametrize('stream_id', [None, 'msg-real'])
+def test_claude_reindexed_snapshot_emits_only_new_suffix_and_blocks(stream_id):
+    adapter = get_adapter('claude')
+    sequence = claude_streamed_message(stream_id, 'msg-real', thinking=True, snapshot_text='OK now')
+    snapshot = sequence[-1]
+    snapshot['message']['content'].append({'type': 'text', 'text': 'New block'})
+    outputs = [output for event in sequence + [snapshot] for output in adapter.feed(event)]
+    assert adapter.text == 'OK now\n\nNew block'
+    assert ''.join(data['text'] for kind, data in outputs if kind == 'assistant_delta') == adapter.text
+
+
+def test_claude_reindexed_snapshot_preserves_additional_new_block():
+    adapter = get_adapter('claude')
+    sequence = claude_streamed_message('m', 'm', 'A', thinking=True)
+    sequence[-1]['message']['content'] = [
+        {'type': 'thinking', 'thinking': 'Consider'},
+        {'type': 'text', 'text': 'A'}, {'type': 'text', 'text': 'B'},
+    ]
+    sequence.append({'type': 'assistant', 'message': {'id': 'm', 'content': [
+        {'type': 'text', 'text': 'A'}, {'type': 'text', 'text': 'B'}, {'type': 'text', 'text': 'C'},
+    ]}})
+    outputs = [output for event in sequence for output in adapter.feed(event)]
+    assert adapter.text == 'A\n\nB\n\nC'
+    assert ''.join(data['text'] for kind, data in outputs if kind == 'assistant_delta') == adapter.text
+
+
 def test_claude_thinking_and_tools_and_generic_error():
     a = get_adapter('claude')
     events = a.feed({'type': 'assistant', 'message': {'id': 'm', 'content': [

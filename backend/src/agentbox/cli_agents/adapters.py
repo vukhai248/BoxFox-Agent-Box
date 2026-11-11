@@ -180,6 +180,9 @@ class ClaudeAdapter(Adapter):
         self._message = 'message-0'
         self._serial = 0
         self._blocks: dict[int, dict] = {}
+        self._message_aliases: dict[str, str] = {}
+        self._message_parts: dict[str, dict[str, str]] = {}
+        self._stream_pending = False
         self._model_id = ''
         self._children: dict[str, ClaudeAdapter] = {}
         self._child_meta: dict[str, dict] = {}
@@ -266,25 +269,53 @@ class ClaudeAdapter(Adapter):
                 self._serial += 1
                 self._message = _obj(raw.get('message')).get('id') or f'message-{self._serial}'
                 self._blocks = {}
+                self._stream_pending = True
             elif sub == 'content_block_start':
                 block = _obj(raw.get('content_block'))
                 self._blocks[index] = dict(block)
                 if block.get('type') in ('text', 'thinking'):
+                    self._message_parts.setdefault(self._message, {})[f'{self._message}:{index}'] = block['type']
                     return self._text(f'{self._message}:{index}', block.get('text', block.get('thinking')), thought=block.get('type') == 'thinking')
             elif sub == 'content_block_delta':
                 delta = _obj(raw.get('delta'))
                 if delta.get('type') in ('text_delta', 'thinking_delta'):
+                    self._message_parts.setdefault(self._message, {})[f'{self._message}:{index}'] = 'text' if delta['type'] == 'text_delta' else 'thinking'
                     return self._text(f'{self._message}:{index}', delta.get('text', delta.get('thinking')), thought=delta.get('type') == 'thinking_delta', delta=True)
         elif kind in ('assistant', 'user'):
             message = _obj(event.get('message'))
             message_id = message.get('id') or self._message
+            if kind == 'assistant':
+                # The first snapshot belongs to the current stream even when
+                # message_start omitted its ID (or used a different one).
+                if self._stream_pending:
+                    self._message_aliases[message_id] = self._message
+                    self._stream_pending = False
+                message_id = self._message_aliases.get(message_id, message_id)
+            parts = self._message_parts.setdefault(message_id, {})
+            matched: set[str] = set()
             events: list[Event] = []
             for index, block in enumerate(message.get('content', []) if isinstance(message.get('content'), list) else []):
                 if not isinstance(block, dict):
                     continue
                 block_type = block.get('type')
                 if kind == 'assistant' and block_type in ('text', 'thinking'):
-                    events += self._text(f'{message_id}:{index}', block.get('text', block.get('thinking')), thought=block_type == 'thinking')
+                    value = block.get('text', block.get('thinking'))
+                    if not isinstance(value, str) or not value:
+                        continue
+                    # Thinking/tool blocks can disappear from the snapshot,
+                    # shifting text indexes. Match content within this message,
+                    # preserving distinct blocks even when they repeat text.
+                    candidates = [key for key, kind in parts.items() if kind == block_type and key not in matched]
+                    key = next((key for key in candidates if self._parts.get(key) == value), None)
+                    if key is None:
+                        key = next((key for key in candidates if value.startswith(self._parts.get(key, ''))), None)
+                    if key is None:
+                        key = next((key for key in candidates if self._parts.get(key, '').startswith(value)), None)
+                    if key is None:
+                        key = f'{message_id}:snapshot:{len(parts)}'
+                    matched.add(key)
+                    parts[key] = block_type
+                    events += self._text(key, value, thought=block_type == 'thinking')
                 elif kind == 'assistant' and block_type == 'tool_use' and _is_todo_tool(block.get('name')):
                     # BoxFox's own list reaches the app from the todo tool itself; Claude's built-in
                     # TodoWrite (disallowed) is never used. Neither is shown as a tool step.

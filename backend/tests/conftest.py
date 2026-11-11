@@ -14,3 +14,27 @@ os.environ.setdefault(
     'BOXFOX_SYSTEM_LOG_DIR',
     tempfile.mkdtemp(prefix='boxfox-test-logs-'),
 )
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli_agents(monkeypatch):
+    """Tests never launch the owner's real coding CLIs (claude, codex, agy, opencode).
+
+    A ``CliScanner`` built without fake ``commands`` would search the real PATH and npm
+    folder and run the installed CLI against a real model (it happened once: a probe
+    test ran the real ``agy``). Discovery on the default PATH finds nothing here; tests
+    of discovery itself pass ``search_path``/``npm_dirs`` and are unaffected.
+    """
+    try:
+        from agentbox.cli_agents import scan
+    except Exception:  # pragma: no cover - package not importable in this run
+        return
+    original = scan.CliScanner._discover
+
+    def guarded(self, cli):
+        if self._commands is None and self._search_path is None:
+            return None
+        return original(self, cli)
+
+    monkeypatch.setattr(scan.CliScanner, '_discover', guarded)

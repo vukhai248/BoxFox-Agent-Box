@@ -84,11 +84,11 @@ def _windows_kill_tree(pid: int) -> None:
         kernel.CloseHandle(root)
 
 
-async def terminate_tree(proc: asyncio.subprocess.Process) -> None:
+async def terminate_tree(proc: asyncio.subprocess.Process, *, acp: bool = False) -> None:
     """Kill a CLI process and its descendants, then reap with bounded waits.
 
-    POSIX callers must spawn with ``start_new_session=True``. We only signal a
-    process group if this PID leads it, so a bad caller cannot kill the harness.
+    POSIX callers must spawn with ``start_new_session=True``. A live root
+    must lead its group; an exited leader's group can still have descendants.
     Windows uses taskkill by absolute system path and never invokes a shell.
     """
     if os.name == "nt":
@@ -116,8 +116,22 @@ async def terminate_tree(proc: asyncio.subprocess.Process) -> None:
         if not killed:
             await asyncio.to_thread(_windows_kill_tree, proc.pid)
     else:
+        if acp and proc.returncode is None:
+            # ACP owns a separate agent group. Give its SIGTERM handler time
+            # to kill that group before force-killing the shim's own group.
+            try:
+                proc.terminate()
+                await asyncio.wait_for(proc.wait(), timeout=5.0)
+            except (ProcessLookupError, PermissionError, TimeoutError):
+                pass
         try:
-            if os.getpgid(proc.pid) == proc.pid:
+            # Callers created this group. It can still contain descendants
+            # after its leader exited, when getpgid(pid) no longer succeeds.
+            try:
+                group = os.getpgid(proc.pid)
+            except ProcessLookupError:
+                group = proc.pid
+            if group == proc.pid:
                 os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass

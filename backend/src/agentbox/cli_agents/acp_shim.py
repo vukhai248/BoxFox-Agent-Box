@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
+import signal
 import subprocess
 import sys
 import threading
@@ -48,15 +50,21 @@ def emit(value):
 class Agent:
     def __init__(self, command, cwd, config):
         self.config = config
-        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
+        options = ({'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+                   if os.name == 'nt' else {'start_new_session': True})
+        self.proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, **options)
         self.next_id = 0
         self.waiting = {}
         self.replies = {}
         self.lock = threading.Lock()
         self.replaying = False
         self.closed = threading.Event()
-        threading.Thread(target=self._read, daemon=True).start()
-        threading.Thread(target=self._drain_stderr, daemon=True).start()
+        try:
+            threading.Thread(target=self._read, daemon=True).start()
+            threading.Thread(target=self._drain_stderr, daemon=True).start()
+        except BaseException:
+            self.close()
+            raise
 
     def _drain_stderr(self):
         # Agents log to stderr; pass a little through for diagnosis (the runner does not parse it).
@@ -137,18 +145,45 @@ class Agent:
         return {'outcome': 'cancelled'}
 
     def close(self):
+        # Kill descendants before closing stdin: EOF can make the root exit
+        # before Windows has enumerated the children still holding the cwd.
+        if os.name == 'nt':
+            taskkill = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32' / 'taskkill.exe'
+            killed = False
+            try:
+                result = subprocess.run([str(taskkill), '/PID', str(self.proc.pid), '/T', '/F'],
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=3, check=False)
+                killed = result.returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            if not killed:
+                # The harness also runs where taskkill's system query is denied.
+                if __package__:
+                    from .process import _windows_kill_tree
+                else:
+                    from process import _windows_kill_tree
+                _windows_kill_tree(self.proc.pid)
+        else:
+            try:
+                # The group can outlive its leader; signal it even after exit.
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        try:
+            if self.proc.poll() is None:
+                self.proc.kill()
+            self.proc.wait(5)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                self.proc.kill()
+                self.proc.wait(5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         try:
             self.proc.stdin.close()
         except OSError:
             pass
-        try:
-            self.proc.terminate()
-            self.proc.wait(5)
-        except Exception:
-            try:
-                self.proc.kill()
-            except OSError:
-                pass
 
 
 class RequestError(RuntimeError):
@@ -204,8 +239,24 @@ def main(argv):
     servers = json.loads(os.environ.get('BOXFOX_ACP_MCP') or '[]')
     cwd = config.get('cwd') or os.getcwd()
     prompt = sys.stdin.read()
-    agent = Agent(command, cwd, config)
+    agent = None
+    stopping = False
+    closing = False
+
+    def stop(signum, frame):
+        # Let finally close the agent's separate POSIX process group on Stop.
+        nonlocal stopping
+        stopping = True
+        # Defer interruption until the constructor has published ownership;
+        # a signal between Popen and assignment must not orphan the child.
+        if agent is not None and not closing:
+            raise SystemExit(1)
+
+    previous_handler = signal.signal(signal.SIGTERM, stop)
     try:
+        agent = Agent(command, cwd, config)
+        if stopping:
+            raise SystemExit(1)
         init = agent.request('initialize', {
             'protocolVersion': 1,
             'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
@@ -246,7 +297,12 @@ def main(argv):
         emit({'type': 'error', 'message': str(error)})
         return 1
     finally:
-        agent.close()
+        closing = True
+        try:
+            if agent is not None:
+                agent.close()
+        finally:
+            signal.signal(signal.SIGTERM, previous_handler)
 
 
 if __name__ == '__main__':

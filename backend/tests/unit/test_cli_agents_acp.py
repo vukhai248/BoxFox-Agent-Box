@@ -2,6 +2,9 @@
 import asyncio
 import json
 import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -9,6 +12,265 @@ from agentbox.cli_agents import acp_shim
 from agentbox.cli_agents.adapters import AcpAdapter, get_adapter
 from agentbox.delegation.mcp_bridge import Binding, cli_config, supports_mcp
 from test_cli_agents_runner import setup_runner
+
+
+def test_close_kills_windows_tree_before_waiting(monkeypatch):
+    alive = {'agent', 'grandchild'}
+    proc = Mock(pid=1234)
+    proc.wait.side_effect = lambda timeout: alive.discard('agent')
+    agent = acp_shim.Agent.__new__(acp_shim.Agent)
+    agent.proc = proc
+
+    def taskkill(command, **options):
+        assert command[1:] == ['/PID', '1234', '/T', '/F']
+        assert options['creationflags'] == 0x08000000
+        assert 0 < options['timeout'] <= 5
+        assert alive == {'agent', 'grandchild'}
+        alive.clear()
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(acp_shim, 'os', SimpleNamespace(name='nt', environ={}))
+    monkeypatch.setattr(acp_shim.subprocess, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
+    monkeypatch.setattr(acp_shim.subprocess, 'run', taskkill)
+    agent.close()
+    assert not alive
+    proc.wait.assert_called()
+
+
+def test_close_kills_posix_group_even_after_leader_exit(monkeypatch):
+    groups = {1234: {'grandchild'}}
+    proc = Mock(pid=1234)
+    proc.poll.return_value = 0
+    agent = acp_shim.Agent.__new__(acp_shim.Agent)
+    agent.proc = proc
+
+    def killpg(pid, sig):
+        assert sig == acp_shim.signal.SIGKILL
+        groups.pop(pid)
+
+    monkeypatch.setattr(acp_shim, 'os', SimpleNamespace(name='posix', killpg=killpg))
+    monkeypatch.setattr(acp_shim, 'signal', SimpleNamespace(SIGKILL=9))
+    agent.close()
+    assert not groups
+    proc.wait.assert_called()
+
+
+def test_agent_starts_posix_child_in_own_group(monkeypatch):
+    def spawn(*args, **options):
+        assert options['start_new_session'] is True
+        raise OSError('fake spawn')
+
+    monkeypatch.setattr(acp_shim, 'os', SimpleNamespace(name='posix'))
+    monkeypatch.setattr(acp_shim.subprocess, 'Popen', spawn)
+    with pytest.raises(OSError, match='fake spawn'):
+        acp_shim.Agent(['fake-agent'], '.', {})
+
+
+def test_posix_runner_cleanup_lets_shim_clean_its_agent_group(monkeypatch):
+    from agentbox.cli_agents import process
+
+    agent_group = {'grandchild'}
+    shim = Mock(pid=1234, returncode=None)
+    shim.wait = AsyncMock()
+
+    def terminate():
+        agent_group.clear()  # The shim's SIGTERM handler closes its agent.
+        shim.returncode = 0
+
+    def killpg(pid, sig):
+        assert not agent_group
+        assert pid == 1234
+
+    shim.terminate.side_effect = terminate
+    monkeypatch.setattr(process, 'os', SimpleNamespace(name='posix', killpg=killpg, getpgid=lambda pid: pid))
+    monkeypatch.setattr(process, 'signal', SimpleNamespace(SIGKILL=9))
+    asyncio.run(process.terminate_tree(shim, acp=True))
+    assert not agent_group
+
+
+def test_shim_stop_during_agent_startup_still_cleans_tree(monkeypatch):
+    import io
+
+    group = {'grandchild'}
+    handlers = {}
+
+    def install(sig, handler):
+        previous = handlers.get(sig)
+        handlers[sig] = handler
+        return previous
+
+    class StartingAgent:
+        def __init__(self, *args):
+            handlers[15](15, None)  # Stop arrives while the child is starting.
+
+        def request(self, *args):
+            raise AssertionError('A stopped shim must not start a turn')
+
+        def close(self):
+            group.clear()
+
+    monkeypatch.setattr(acp_shim, 'Agent', StartingAgent)
+    monkeypatch.setattr(acp_shim, 'os', SimpleNamespace(environ={}, getcwd=lambda: '.'))
+    monkeypatch.setattr(acp_shim, 'signal', SimpleNamespace(SIGTERM=15, signal=install))
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO('hello'))
+    with pytest.raises(SystemExit):
+        acp_shim.main(['shim', '--', 'fake-agent'])
+    assert not group
+
+
+def test_agent_constructor_failure_cleans_spawned_group(monkeypatch):
+    group = {'grandchild'}
+    proc = Mock(pid=1234)
+    proc.poll.return_value = None
+    thread = Mock()
+    thread.start.side_effect = RuntimeError('thread startup failed')
+
+    def killpg(pid, sig):
+        assert pid == 1234 and sig == 9
+        group.clear()
+
+    monkeypatch.setattr(acp_shim, 'os', SimpleNamespace(name='posix', killpg=killpg))
+    monkeypatch.setattr(acp_shim, 'signal', SimpleNamespace(SIGKILL=9))
+    monkeypatch.setattr(acp_shim.subprocess, 'Popen', lambda *args, **kwargs: proc)
+    monkeypatch.setattr(acp_shim.threading, 'Thread', lambda **kwargs: thread)
+    with pytest.raises(RuntimeError, match='thread startup failed'):
+        acp_shim.Agent(['fake-agent'], '.', {})
+    assert not group
+    proc.wait.assert_called()
+
+
+TREE_AGENT = r'''
+import json, os, subprocess, sys, time
+from pathlib import Path
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+pid_file = Path(os.environ['TREE_PIDS'])
+pending = pid_file.with_suffix('.pending')
+pending.write_text(json.dumps([os.getpid(), child.pid]))
+pending.replace(pid_file)
+for raw in sys.stdin:
+    message = json.loads(raw)
+    method = message['method']
+    result = {}
+    if method == 'session/new': result = {'sessionId': 'tree'}
+    if method == 'session/prompt':
+        if os.environ.get('TREE_MODE') == 'hang': time.sleep(120)
+        if os.environ.get('TREE_MODE') == 'error': result = {'stopReason': 'refusal'}
+        else:
+            print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+                'sessionId': 'tree', 'update': {'sessionUpdate': 'agent_message_chunk',
+                'content': {'type': 'text', 'text': 'OK'}}}}), flush=True)
+            result = {'stopReason': 'end_turn'}
+    print(json.dumps({'jsonrpc': '2.0', 'id': message['id'], 'result': result}), flush=True)
+'''
+
+
+def tree_processes(pid_file):
+    psutil = pytest.importorskip('psutil')
+    deadline = time.monotonic() + 10
+    while not pid_file.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    processes = []
+    for pid in json.loads(pid_file.read_text()):
+        try:
+            processes.append(psutil.Process(pid))
+        except psutil.NoSuchProcess:
+            pass
+    return processes
+
+
+def assert_tree_stopped(processes):
+    psutil = pytest.importorskip('psutil')
+    _, alive = psutil.wait_procs(processes, timeout=5)
+    assert not [p for p in alive if p.status() != psutil.STATUS_ZOMBIE]
+
+
+def cleanup_tree(processes):
+    psutil = pytest.importorskip('psutil')
+    for process in reversed(processes):
+        try:
+            process.kill()
+        except psutil.NoSuchProcess:
+            pass
+    psutil.wait_procs(processes, timeout=5)
+
+
+def test_agent_close_kills_real_grandchild(tmp_path, monkeypatch):
+    pid_file = tmp_path / 'pids.json'
+    monkeypatch.setenv('TREE_PIDS', str(pid_file))
+    script = tmp_path / 'tree_agent.py'
+    script.write_text(TREE_AGENT, encoding='utf-8')
+    agent = acp_shim.Agent([sys.executable, str(script)], str(tmp_path), {})
+    processes = []
+    try:
+        processes = tree_processes(pid_file)
+        agent.close()
+        assert_tree_stopped(processes)
+    finally:
+        if agent.proc.poll() is None:
+            agent.proc.kill()
+            agent.proc.wait(5)
+        cleanup_tree(processes)
+
+
+@pytest.mark.parametrize('mode', ['success', 'error', 'hang'])
+def test_probe_cleans_acp_tree_on_success_failure_and_timeout(tmp_path, monkeypatch, mode):
+    from agentbox.cli_agents.probe import probe
+
+    pid_file = tmp_path / 'pids.json'
+    monkeypatch.setenv('TREE_PIDS', str(pid_file))
+    monkeypatch.setenv('TREE_MODE', mode)
+    script = tmp_path / 'tree_agent.py'
+    script.write_text(TREE_AGENT, encoding='utf-8')
+
+    class Scanner:
+        async def command(self, cli):
+            return [sys.executable, str(script)]
+
+    processes = []
+    try:
+        result = asyncio.run(probe(None, 'agy', scanner=Scanner(), timeout=2 if mode == 'hang' else 15))
+        processes = tree_processes(pid_file)
+        if mode == 'success':
+            assert result['ok'] and result['reply'] == 'OK'
+        else:
+            assert not result['ok']
+        assert_tree_stopped(processes)
+    finally:
+        if not processes and pid_file.exists():
+            processes = tree_processes(pid_file)
+        cleanup_tree(processes)
+
+
+@pytest.mark.parametrize('mode', ['success', 'hang'])
+def test_runner_finish_and_stop_clean_acp_tree(tmp_path, monkeypatch, mode):
+    pid_file = tmp_path / 'pids.json'
+    monkeypatch.setenv('TREE_PIDS', str(pid_file))
+    monkeypatch.setenv('TREE_MODE', mode)
+    processes = []
+
+    async def scenario():
+        nonlocal processes
+        runner, runtime, sid = setup_runner(tmp_path, TREE_AGENT)
+        try:
+            await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'agy'}})
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            processes = tree_processes(pid_file)
+            if mode == 'hang':
+                await runner.stop(sid)
+            else:
+                await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == ('stopped' if mode == 'hang' else 'completed')
+            assert_tree_stopped(processes)
+        finally:
+            await runner.close()
+            runtime.store.close()
+    try:
+        asyncio.run(scenario())
+    finally:
+        cleanup_tree(processes)
 
 
 def test_agy_and_opencode_2_use_acp_and_get_boxfox_tools():

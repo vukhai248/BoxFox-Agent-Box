@@ -459,7 +459,7 @@ class CliRunner:
         finally:
             if process is not None:
                 try:
-                    await terminate_tree(process)
+                    await terminate_tree(process, acp=hasattr(adapter, 'wrap_command'))
                 except (OSError, asyncio.TimeoutError):
                     pass
             for task in readers:

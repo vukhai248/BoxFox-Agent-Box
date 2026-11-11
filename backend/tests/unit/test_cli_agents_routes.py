@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+import pytest
+
 from app_api_helpers import ADMIN, read_sse, run_fake, wait_idle
 
 
@@ -170,6 +172,54 @@ def test_models_http_failures_and_timeout_are_coded_and_redacted(tmp_path, monke
         body = await response.json()
         assert response.status == 504 and body['code'] == 'CLI_AGENT_MODELS_TIMEOUT'
     run_fake(tmp_path, scenario)
+
+
+@pytest.mark.parametrize('locked_attempts', [2, None])
+def test_probe_cleanup_retries_and_preserves_success(monkeypatch, caplog, locked_attempts):
+    import importlib
+    import shutil
+    import sys
+    import tempfile
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    probe_module = importlib.import_module('agentbox.cli_agents.probe')
+
+    class Scanner:
+        async def command(self, cli):
+            return [sys.executable, 'fake-script.py']
+
+    attempts = []
+    path = 'D:/boxfox-pytest-tmp/boxfox-cli-probe-locked'
+
+    def locked(target, *args, **kwargs):
+        assert str(target) == path
+        attempts.append(target)
+        if locked_attempts is None or len(attempts) <= locked_attempts:
+            raise PermissionError(32, 'Directory in use')
+
+    async def spawn(*args, **kwargs):
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        stdout.feed_data(b'{"type":"result","subtype":"success","result":"OK"}\n')
+        stdout.feed_eof()
+        stderr.feed_eof()
+        stdin = Mock()
+        stdin.drain = AsyncMock()
+        return SimpleNamespace(stdout=stdout, stderr=stderr, stdin=stdin, wait=AsyncMock(return_value=0), returncode=0)
+
+    monkeypatch.setattr(shutil, 'rmtree', locked)
+    monkeypatch.setattr(tempfile, 'mkdtemp', lambda *args, **kwargs: path)
+    monkeypatch.setattr(probe_module.asyncio, 'create_subprocess_exec', spawn)
+    monkeypatch.setattr(probe_module, 'terminate_tree', AsyncMock())
+    monkeypatch.setattr(probe_module, '_CLEANUP_TIMEOUT', 0.3, raising=False)
+    with caplog.at_level('DEBUG', logger=probe_module.__name__):
+        result = asyncio.run(probe_module.probe(None, 'claude', scanner=Scanner()))
+    assert result['ok'] and result['reply'] == 'OK'
+    assert len(attempts) >= 3
+    if locked_attempts is None:
+        assert 'cleanup' in caplog.text.lower()
+    else:
+        assert len(attempts) == 3
 
 
 def test_cli_agent_probe_ok_exit_timeout_busy_and_read_only_isolation(tmp_path):
