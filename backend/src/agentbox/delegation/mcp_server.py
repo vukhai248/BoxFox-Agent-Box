@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request, ProxyHandler, build_opener
 from urllib.error import HTTPError
@@ -32,23 +33,24 @@ TOOLS = [
      'inputSchema': {'type': 'object', 'properties': {'childId': {'type': 'string'}},
                      'required': ['childId'], 'additionalProperties': False}},
 ]
-# BoxFox's own to-do list (a copy of agentbox.todos.TOOLS: this file runs without the package; a test keeps them equal).
-_TODO_ITEM = {'type': 'object', 'properties': {
-    'text': {'type': 'string', 'description': 'One short, concrete step.'},
-    'status': {'type': 'string', 'enum': ['pending', 'in_progress', 'completed', 'cancelled']}},
-    'required': ['text', 'status'], 'additionalProperties': False}
-TODO_TOOLS = [
-    {'name': 'todo_write', 'description': (
-        "Keep this task's to-do list in BoxFox. Send the whole list every time (it replaces the "
-        'previous one). Use it for work with three or more steps: write the steps first, keep exactly '
-        'one item in_progress, and mark each completed as soon as it is done. The user sees the list '
-        'in the To-dos tab, so do not repeat the checklist in your reply.'),
-     'inputSchema': {'type': 'object', 'properties': {'todos': {'type': 'array', 'items': _TODO_ITEM}},
-                     'required': ['todos'], 'additionalProperties': False}},
-    {'name': 'todo_read', 'description': "Read this task's current BoxFox to-do list.",
-     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
-]
-TOOLS = TOOLS + TODO_TOOLS
+# Run directly by a CLI, this file is not imported as part of the package: make
+# `agentbox` (backend/src) importable for the shared tool schemas. Its __init__ is empty.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from agentbox.todos import TOOLS as TODO_TOOLS  # noqa: E402
+from agentbox.browser_bridge import TOOLS as BROWSER_TOOLS  # noqa: E402
+
+TOOLS = TOOLS + TODO_TOOLS + BROWSER_TOOLS
+
+
+def _content(result):
+    """MCP content for a tool result; a PNG (browser_screenshot) goes as an image block."""
+    image = result.get('image') if isinstance(result, dict) else None
+    prefix = 'data:image/png;base64,'
+    if isinstance(image, str) and image.startswith(prefix):
+        rest = {k: v for k, v in result.items() if k != 'image'}
+        blocks = [{'type': 'image', 'data': image[len(prefix):], 'mimeType': 'image/png'}]
+        return blocks + ([{'type': 'text', 'text': json.dumps(rest)}] if rest else [])
+    return [{'type': 'text', 'text': json.dumps(result)}]
 
 
 async def dispatch(message, call):
@@ -78,7 +80,7 @@ async def dispatch(message, call):
             return {**reply, 'error': {'code': -32602, 'message': 'Invalid tool call.'}}
         try:
             result = await call(name, arguments)
-            return {**reply, 'result': {'content': [{'type': 'text', 'text': json.dumps(result)}],
+            return {**reply, 'result': {'content': _content(result),
                                        **({'isError': True} if isinstance(result, dict) and 'error' in result else {})}}
         except Exception:
             # A CLI/model exception can contain prompts, environment or credentials.

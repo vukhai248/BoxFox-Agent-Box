@@ -25,7 +25,7 @@ def test_stdio_tool_calls_and_redacted_failure():
                                'params': {'protocolVersion': '2024-11-05'}}, call)
         assert init['result']['capabilities']['tools'] == {}
         listed = await dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}, call)
-        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read'}
+        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', 'browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_navigate', 'browser_screenshot'}
         delegated = await dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
             'name': 'delegate_task', 'arguments': {'agent': {'cli': 'codex', 'modelId': 'gpt-6.1-sol',
                                                             'effort': 'high'}, 'goal': 'Find bug', 'wait': False}}}, call)
@@ -251,8 +251,9 @@ def test_cli_config_allows_boxfox_tools_and_waits_for_children():
     binding = Binding('http://127.0.0.1:9/mcp', 'secret-token')
     args, env = cli_config('claude', ['claude', '-p'], {}, binding, timeout=1800)
     allowed = args[args.index('--allowedTools') + 1].split(',')
-    assert allowed == ['mcp__boxfox__delegate_task', 'mcp__boxfox__list_agents', 'mcp__boxfox__child_status',
-                       'mcp__boxfox__todo_write', 'mcp__boxfox__todo_read']
+    assert allowed[:5] == ['mcp__boxfox__delegate_task', 'mcp__boxfox__list_agents', 'mcp__boxfox__child_status',
+                           'mcp__boxfox__todo_write', 'mcp__boxfox__todo_read']
+    assert 'mcp__boxfox__browser_snapshot' in allowed and 'mcp__boxfox__browser_navigate' in allowed
     assert args[args.index('--disallowedTools') + 1] == 'TodoWrite'
     assert env['MCP_TOOL_TIMEOUT'] == '1800000'
     codex_args, _ = cli_config('codex', ['codex', 'exec'], {}, binding, timeout=1800)

@@ -11,6 +11,10 @@ import sys
 
 from aiohttp import web
 
+from ..browser_bridge import TOOL_NAMES as _BROWSER_TOOLS
+
+BROWSER_TOOL_NAMES = tuple(_BROWSER_TOOLS)
+
 
 @dataclass(frozen=True)
 class Binding:
@@ -39,7 +43,7 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
         args += ['--mcp-config', json.dumps(config)]
         # Headless plan/acceptEdits modes deny MCP tools that are not allowed up front.
         args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in (
-            'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read'))]
+            'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *BROWSER_TOOL_NAMES))]
         # BoxFox keeps the to-do list; Claude's built-in one would be a second, hidden list.
         args += ['--disallowedTools', 'TodoWrite']
         env['MCP_TOOL_TIMEOUT'] = str(timeout * 1000)
@@ -48,8 +52,9 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
                            'env_vars': ['BOXFOX_DELEGATION_TOKEN'], 'tool_timeout_sec': timeout}.items():
             args += ['-c', 'mcp_servers.boxfox.' + key + '=' + json.dumps(value)]
         # Turns run with approval_policy="never", which refuses MCP tools that would ask first. The
-        # to-do tools only touch BoxFox's own list for this task, never the project, so allow them.
-        for tool in ('todo_write', 'todo_read'):
+        # to-do tools only touch BoxFox's own list for this task, never the project; the browser
+        # tools only reach this task's in-app browser (navigation is checked by BoxFox), so allow them.
+        for tool in ('todo_write', 'todo_read', *BROWSER_TOOL_NAMES):
             args += ['-c', f'mcp_servers.boxfox.tools.{tool}.approval_mode="approve"']
     elif cli == 'opencode':
         config = json.loads(env.get('OPENCODE_CONFIG_CONTENT', '{}'))
@@ -71,10 +76,12 @@ class TurnBridge:
     def __init__(self, service):
         self.service = service
         self.bindings = {}
+        # Permission mode of each bound turn (browser navigation needs more than "ask").
+        self.modes = {}
         self.runner = None
         self.endpoint = None
 
-    async def bind(self, sid):
+    async def bind(self, sid, *, mode='ask'):
         if self.runner is None:
             app = web.Application(client_max_size=1024 * 1024)
             app.router.add_post('/mcp', self._call)
@@ -86,10 +93,12 @@ class TurnBridge:
             self.endpoint = f'http://127.0.0.1:{port}/mcp'
         token = secrets.token_urlsafe(32)
         self.bindings[token] = sid
+        self.modes[token] = mode
         return Binding(self.endpoint, token)
 
     async def revoke(self, binding):
         self.bindings.pop(binding.token, None)
+        self.modes.pop(binding.token, None)
 
     async def _call(self, request):
         auth = request.headers.get('Authorization', '')
@@ -109,6 +118,9 @@ class TurnBridge:
                 result = await self.service.delegate(sid, arguments)
             elif name == 'list_agents' and not arguments:
                 result = await self.service.list_agents()
+            elif name in BROWSER_TOOL_NAMES:
+                from .. import browser_bridge
+                result = await browser_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'))
             elif name in ('todo_write', 'todo_read'):
                 from .. import todos
                 result = todos.call(self.service.store, sid, name, arguments)
@@ -128,6 +140,7 @@ class TurnBridge:
 
     async def close(self):
         self.bindings.clear()
+        self.modes.clear()
         if self.runner is not None:
             await self.runner.cleanup()
             self.runner = None

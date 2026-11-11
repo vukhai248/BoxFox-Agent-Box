@@ -206,6 +206,9 @@ class CliRunner:
                 if supports_mcp(route['cli'], version):
                     from ..todos import PROMPT_HINT
                     turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
+                    from .. import browser_bridge
+                    if browser_bridge.endpoint() is not None:
+                        turn_prompt += ' ' + browser_bridge.PROMPT_HINT
                 if pr_mode:
                     from ..pull_requests.descriptions import NOTICE
                     turn_prompt += '\n\n' + NOTICE
@@ -229,7 +232,8 @@ class CliRunner:
                                                       'cli': route['cli'], 'permissionMode': mode})
             task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn,
                                                 {**config, '_prAutoFixTurn': _pr_auto_fix,
-                                                 '_cliTurnPrompt': turn_prompt, '_cliVersion': version}))
+                                                 '_cliTurnPrompt': turn_prompt, '_cliVersion': version,
+                                                 '_cliMode': mode}))
             self.tasks[sid] = task
             self.runtime.tasks[sid] = task
 
@@ -391,7 +395,7 @@ class CliRunner:
             if supports_mcp(config['route']['cli'], config.get('_cliVersion')):
                 from ..delegation.service import service_for
                 bridge = TurnBridge(service_for(self.runtime))
-                binding = await bridge.bind(sid)
+                binding = await bridge.bind(sid, mode=config.get('_cliMode', 'ask'))
                 launch_args, launch_env = cli_config(config['route']['cli'], args, env, binding,
                                                      version=config.get('_cliVersion'),
                                                      timeout=min(self.timeout, config.get('deadlineSeconds', self.timeout)))
