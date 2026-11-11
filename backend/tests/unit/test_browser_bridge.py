@@ -223,3 +223,35 @@ def test_asking_the_owner_works_in_any_mode(monkeypatch):
         assert result['answer'] == 'picked' and result['element']['ref'] == 'e9'
         assert result['echo']['tool'] == 'ask_owner'
     asyncio.run(scenario())
+
+def test_canvas_text_grid_and_a_spotlit_ask_are_forwarded(monkeypatch):
+    async def scenario():
+        seen = []
+
+        async def handler(request):
+            body = await request.json()
+            seen.append(body)
+            return web.json_response({'text': '"Save" at {x: 0.25, y: 0.5}', 'count': 1, 'more': 0} if body['tool'] == 'canvas_text'
+                                      else {'answer': 'done'} if body['tool'] == 'ask_owner'
+                                      else {'image': 'data:image/png;base64,AAAA', 'width': 10, 'height': 10})
+
+        runner, url = await _fake_desktop(handler)
+        monkeypatch.setenv('BOXFOX_BROWSER_URL', url)
+        monkeypatch.setenv('BOXFOX_BROWSER_TOKEN', 't')
+        try:
+            # Reading canvas text hooks the page and asks it to redraw: not in ask mode.
+            refused = await browser_bridge.call('s', 'browser_canvas_text', {'ref': 'e7'}, mode='ask')
+            assert 'Auto or higher' in refused['error']
+            read = await browser_bridge.call('s', 'browser_canvas_text', {'ref': 'e7'}, mode='auto')
+            shot = await browser_bridge.call('s', 'browser_screenshot', {'ref': 'e7', 'grid': True}, mode='ask')
+            asked = await browser_bridge.call('s', 'browser_ask_owner', {'kind': 'handoff', 'reason': 'Enter the code', 'ref': 'e3'}, mode='ask')
+        finally:
+            await runner.cleanup()
+        assert '"Save" at {x: 0.25' in read['text']
+        assert asked['answer'] == 'done' and 'image' in shot
+        assert [(b['tool'], b['args']) for b in seen] == [
+            ('canvas_text', {'ref': 'e7'}),
+            ('screenshot', {'ref': 'e7', 'grid': True}),
+            ('ask_owner', {'kind': 'handoff', 'reason': 'Enter the code', 'ref': 'e3'}),
+        ]
+    asyncio.run(scenario())

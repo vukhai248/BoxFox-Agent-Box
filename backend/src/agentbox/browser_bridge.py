@@ -36,6 +36,7 @@ TOOL_NAMES = {
     'browser_upload': 'upload',
     'browser_ask_owner': 'ask_owner',
     'browser_run_code': 'run_code',
+    'browser_canvas_text': 'canvas_text',
     # Kept by the harness itself, not the app.
     'browser_site_notes': None,
 }
@@ -81,9 +82,18 @@ TOOLS = [
     {'name': 'browser_screenshot',
      'description': ('Picture of the page as shown on screen (only while the Browser tab is visible), or with ref a '
                      'picture of one element such as a canvas or chart, zoom 1-4. On a canvas, click a spot with '
-                     'browser_click ref + at {x, y} as fractions of the element (x = pixel / image width).'),
-     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'zoom': {'type': 'number', 'minimum': 1, 'maximum': 4}},
+                     'browser_click ref + at {x, y} as fractions of the element (x = pixel / image width). With ref, '
+                     'grid: true draws lines at every tenth of the element, labelled 0.1-0.9, to read x and y off.'),
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR, 'zoom': {'type': 'number', 'minimum': 1, 'maximum': 4},
+                                                     'grid': {'type': 'boolean'}},
                      'additionalProperties': False}},
+    {'name': 'browser_canvas_text',
+     'description': ('Text a <canvas> draws (by ref), with where: one line per label, e.g. `"Save" at {x: 0.25, y: 0.5}`, '
+                     'top to bottom; pass that at to browser_click with the same ref. Works for 2D canvases (most '
+                     'charts, editors and games draw labels this way); not for WebGL. The first call on a page starts '
+                     'watching it and asks it to redraw. A click or drag on a canvas reports changes.pixels: '
+                     '"unchanged" means the spot did nothing.'),
+     'inputSchema': {'type': 'object', 'properties': {'ref': _STR}, 'required': ['ref'], 'additionalProperties': False}},
     {'name': 'browser_click',
      'description': ('Click an element by its ref from the latest snapshot, like a person: it is scrolled into view, '
                      'and refused when disabled or covered by something else. Returns what changed on the page '
@@ -138,8 +148,10 @@ TOOLS = [
      'description': ('Ask the owner in the BoxFox browser and wait for the answer (up to 10 minutes). kind "pick": '
                      'they point at the element you cannot find or tell apart, and you get it with a ref. kind '
                      '"handoff": they do something you must not (log in, solve a captcha, pay, enter a password) and '
-                     'press Done. Say plainly what you need in reason.'),
-     'inputSchema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['pick', 'handoff']}, 'reason': _STR},
+                     'press Done. Say plainly what you need in reason, as a short instruction ("Enter the code sent '
+                     'to your phone"). With ref, that element is highlighted in the page for them.'),
+     'inputSchema': {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['pick', 'handoff']}, 'reason': _STR,
+                                                     'ref': _STR},
                      'required': ['kind', 'reason'], 'additionalProperties': False}},
     {'name': 'browser_run_code',
      'description': ('Last resort when the other browser tools cannot do it: run a short async JavaScript body in the '
@@ -165,7 +177,8 @@ TOOLS = [
 
 PROMPT_HINT = ("To look at or use a web page, use the BoxFox browser_* tools (this task's in-app browser, which "
                'the owner can see): browser_snapshot gives roles, names and refs; act with browser_click / '
-               'browser_type on those refs and read what changed instead of taking screenshots. '
+               'browser_type on those refs and read what changed instead of taking screenshots. On a canvas, '
+               'browser_canvas_text gives the positions of what it draws. '
                + UNTRUSTED)
 
 TIMEOUT_SECONDS = 40

@@ -25,7 +25,7 @@ def test_stdio_tool_calls_and_redacted_failure():
                                'params': {'protocolVersion': '2024-11-05'}}, call)
         assert init['result']['capabilities']['tools'] == {}
         listed = await dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}, call)
-        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', 'browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_navigate', 'browser_screenshot', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_drag', 'browser_set_slider', 'browser_pick_option', 'browser_scroll_until', 'browser_upload', 'browser_ask_owner', 'browser_run_code', 'browser_site_notes'}
+        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', 'browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_navigate', 'browser_screenshot', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_drag', 'browser_set_slider', 'browser_pick_option', 'browser_scroll_until', 'browser_upload', 'browser_ask_owner', 'browser_run_code', 'browser_canvas_text', 'browser_site_notes'}
         delegated = await dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
             'name': 'delegate_task', 'arguments': {'agent': {'cli': 'codex', 'modelId': 'gpt-6.1-sol',
                                                             'effort': 'high'}, 'goal': 'Find bug', 'wait': False}}}, call)
