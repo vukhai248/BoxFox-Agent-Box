@@ -118,12 +118,12 @@ def test_claude_partial_stream_reconciles_snapshots_without_losing_repeated_step
     snapshot = {'type': 'assistant', 'message': {'id': 'm1', 'content': [{'type': 'text', 'text': 'Hello world'}]}}
     assert a.feed(snapshot) == [('assistant_delta', {'text': ' world'})]
     assert a.feed(snapshot) == []
-    assert a.feed({'type': 'assistant', 'message': {'id': 'm2', 'content': [{'type': 'text', 'text': 'Hello world'}]}}) == [('assistant_delta', {'text': 'Hello world'})]
-    assert a.text == 'Hello worldHello world'
+    assert a.feed({'type': 'assistant', 'message': {'id': 'm2', 'content': [{'type': 'text', 'text': 'Hello world'}]}}) == [('assistant_delta', {'text': '\n\nHello world'})]
+    assert a.text == 'Hello world\n\nHello world'
     assert a.session_id == 'native'
     a.feed({'type': 'result', 'subtype': 'success', 'result': 'Hello world', 'usage': {'input_tokens': 5, 'output_tokens': 3}})
     assert a.completed and not a.failed
-    assert a.text == 'Hello worldHello world'
+    assert a.text == 'Hello world' + chr(10) * 2 + 'Hello world'
     assert a.usage == {'prompt_tokens': 5, 'completion_tokens': 3, 'total_tokens': 8}
 
 
@@ -349,28 +349,45 @@ def test_adapters_add_dir_argv_and_pr_mode_skip():
     assert '--add-dir' not in opencode_argv
 
 
-def test_claude_todowrite_becomes_one_todo_event_not_a_tool_step():
+@pytest.mark.parametrize('name', ['TodoWrite', 'mcp__boxfox__todo_write', 'mcp__boxfox__todo_read'])
+def test_claude_todo_tools_are_neither_steps_nor_a_second_list(name):
+    """BoxFox's list comes from its own todo tool; Claude's built-in checklist is not used."""
     adapter = get_adapter('claude')
-    todos = [{'content': 'Read code', 'status': 'completed', 'activeForm': 'Reading'},
-             {'content': 'Fix bug', 'status': 'in_progress', 'activeForm': 'Fixing'},
-             {'content': 'Ship', 'status': 'pending', 'activeForm': 'Shipping'}]
     events = adapter.feed({'type': 'assistant', 'message': {'id': 'm1', 'content': [
-        {'type': 'tool_use', 'id': 't1', 'name': 'TodoWrite', 'input': {'todos': todos}}]}})
-    assert events == [('todo', {'items': [{'text': 'Read code', 'status': 'completed'},
-                                          {'text': 'Fix bug', 'status': 'in_progress'},
-                                          {'text': 'Ship', 'status': 'pending'}]})]
+        {'type': 'tool_use', 'id': 't1', 'name': name, 'input': {'todos': [{'content': 'A', 'status': 'pending'}]}}]}})
+    assert events == []
     assert adapter.feed({'type': 'user', 'message': {'content': [
         {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]}}) == []
 
 
-def test_codex_todo_list_marks_the_first_open_item_in_progress():
+def test_codex_own_plan_and_boxfox_todo_calls_are_not_steps():
     adapter = get_adapter('codex')
-    item = {'id': 'i1', 'type': 'todo_list', 'items': [{'text': 'Plan', 'completed': True},
-                                                      {'text': 'Build', 'completed': False},
-                                                      {'text': 'Test', 'completed': False}]}
-    events = adapter.feed({'type': 'item.updated', 'item': item})
-    assert events == [('todo', {'items': [{'text': 'Plan', 'status': 'completed'},
-                                          {'text': 'Build', 'status': 'in_progress'},
-                                          {'text': 'Test', 'status': 'pending'}]})]
-    fresh = {'id': 'i1', 'type': 'todo_list', 'items': [{'text': 'Plan', 'completed': False}]}
-    assert adapter.feed({'type': 'item.started', 'item': fresh}) == [('todo', {'items': [{'text': 'Plan', 'status': 'pending'}]})]
+    plan = {'id': 'i1', 'type': 'todo_list', 'items': [{'text': 'Plan', 'completed': True}]}
+    assert adapter.feed({'type': 'item.updated', 'item': plan}) == []
+    call = {'id': 'i2', 'type': 'mcp_tool_call', 'server': 'boxfox', 'tool': 'todo_write', 'arguments': {}}
+    assert adapter.feed({'type': 'item.started', 'item': call}) == []
+    other = {'id': 'i3', 'type': 'mcp_tool_call', 'server': 'other', 'tool': 'todo_write', 'arguments': {}}
+    assert adapter.feed({'type': 'item.started', 'item': other}) != []
+
+
+def test_todo_list_validation():
+    from agentbox import todos
+    assert todos.clean([{'text': '  Read   code ', 'status': 'pending'}]) == [{'text': 'Read code', 'status': 'pending'}]
+    for bad in ('x', [{'text': '', 'status': 'pending'}], [{'text': 'a', 'status': 'done'}],
+                [{'text': 'a', 'status': 'in_progress'}, {'text': 'b', 'status': 'in_progress'}]):
+        with pytest.raises(todos.TodoError):
+            todos.clean(bad)
+
+
+def test_mcp_server_todo_tools_match_the_backend_copy():
+    from agentbox import todos
+    from agentbox.delegation import mcp_server
+    assert mcp_server.TODO_TOOLS == todos.TOOLS
+
+
+def test_codex_back_to_back_messages_start_a_new_paragraph():
+    adapter = get_adapter('codex')
+    first = adapter.feed({'type': 'item.completed', 'item': {'id': 'a', 'type': 'agent_message', 'text': 'Read it.'}})
+    second = adapter.feed({'type': 'item.completed', 'item': {'id': 'b', 'type': 'agent_message', 'text': 'Summary'}})
+    assert first == [('assistant_delta', {'text': 'Read it.'})]
+    assert second == [('assistant_delta', {'text': '\n\nSummary'})]

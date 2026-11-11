@@ -204,7 +204,8 @@ class CliRunner:
                 turn_prompt = prompt
                 from ..delegation.mcp_bridge import supports_mcp
                 if supports_mcp(route['cli'], version):
-                    turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool.'
+                    from ..todos import PROMPT_HINT
+                    turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
                 if pr_mode:
                     from ..pull_requests.descriptions import NOTICE
                     turn_prompt += '\n\n' + NOTICE

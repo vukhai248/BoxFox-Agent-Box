@@ -32,6 +32,23 @@ TOOLS = [
      'inputSchema': {'type': 'object', 'properties': {'childId': {'type': 'string'}},
                      'required': ['childId'], 'additionalProperties': False}},
 ]
+# BoxFox's own to-do list (a copy of agentbox.todos.TOOLS: this file runs without the package; a test keeps them equal).
+_TODO_ITEM = {'type': 'object', 'properties': {
+    'text': {'type': 'string', 'description': 'One short, concrete step.'},
+    'status': {'type': 'string', 'enum': ['pending', 'in_progress', 'completed', 'cancelled']}},
+    'required': ['text', 'status'], 'additionalProperties': False}
+TODO_TOOLS = [
+    {'name': 'todo_write', 'description': (
+        "Keep this task's to-do list in BoxFox. Send the whole list every time (it replaces the "
+        'previous one). Use it for work with three or more steps: write the steps first, keep exactly '
+        'one item in_progress, and mark each completed as soon as it is done. The user sees the list '
+        'in the To-dos tab, so do not repeat the checklist in your reply.'),
+     'inputSchema': {'type': 'object', 'properties': {'todos': {'type': 'array', 'items': _TODO_ITEM}},
+                     'required': ['todos'], 'additionalProperties': False}},
+    {'name': 'todo_read', 'description': "Read this task's current BoxFox to-do list.",
+     'inputSchema': {'type': 'object', 'properties': {}, 'additionalProperties': False}},
+]
+TOOLS = TOOLS + TODO_TOOLS
 
 
 async def dispatch(message, call):
@@ -66,7 +83,7 @@ async def dispatch(message, call):
         except Exception:
             # A CLI/model exception can contain prompts, environment or credentials.
             return {**reply, 'result': {'isError': True, 'content': [
-                {'type': 'text', 'text': 'BoxFox could not complete this delegation request.'}]}}
+                {'type': 'text', 'text': 'BoxFox could not complete this request.'}]}}
     return {**reply, 'error': {'code': -32601, 'message': 'Method not found.'}}
 
 

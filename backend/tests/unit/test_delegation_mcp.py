@@ -25,7 +25,7 @@ def test_stdio_tool_calls_and_redacted_failure():
                                'params': {'protocolVersion': '2024-11-05'}}, call)
         assert init['result']['capabilities']['tools'] == {}
         listed = await dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}, call)
-        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status'}
+        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read'}
         delegated = await dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
             'name': 'delegate_task', 'arguments': {'agent': {'cli': 'codex', 'modelId': 'gpt-6.1-sol',
                                                             'effort': 'high'}, 'goal': 'Find bug', 'wait': False}}}, call)
@@ -83,6 +83,53 @@ print(json.dumps({'type':'result','subtype':'success','result':'MCP worked'}))
             assert session['status'] == 'completed'
             assert session['messages'][-1]['content'] == 'MCP worked'
             assert 'BOXFOX_DELEGATION_TOKEN' not in json.dumps(runtime.store.events(sid))
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_fake_cli_keeps_the_boxfox_todo_list_through_mcp(tmp_path):
+    """The model writes and reads BoxFox's own list; the task keeps it and the app gets a todo event."""
+    from test_cli_agents_runner import setup_runner
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, '''
+import sys,json,subprocess
+prompt=sys.stdin.read()
+assert 'BoxFox todo_write tool' in prompt
+config=json.loads(sys.argv[sys.argv.index('--mcp-config')+1])['mcpServers']['boxfox']
+todos=[{'text':'Read the code','status':'completed'},{'text':'Fix it','status':'in_progress'},{'text':'Test','status':'pending'}]
+requests=[{'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2024-11-05'}},
+          {'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'todo_write','arguments':{'todos':todos}}},
+          {'jsonrpc':'2.0','id':3,'method':'tools/call','params':{'name':'todo_read','arguments':{}}},
+          {'jsonrpc':'2.0','id':4,'method':'tools/call','params':{'name':'todo_write','arguments':{'todos':[{'text':'x','status':'odd'}]}}}]
+reply=subprocess.run([config['command'],*config['args']],input=''.join(json.dumps(r)+'\\n' for r in requests),
+                     text=True,capture_output=True,timeout=10,check=True)
+out=[json.loads(line) for line in reply.stdout.splitlines()]
+assert json.loads(out[1]['result']['content'][0]['text'])['summary']=='1 of 3 done'
+assert json.loads(out[2]['result']['content'][0]['text'])['todos'][1]=={'text':'Fix it','status':'in_progress'}
+assert out[3]['result']['isError'] is True and 'unknown status' in out[3]['result']['content'][0]['text']
+print(json.dumps({'type':'result','subtype':'success','result':'done'}))
+''')
+
+        class FakeService:
+            store = runtime.store
+            async def wait_children(self, parent):
+                pass
+            async def stop_children(self, parent):
+                pass
+
+        runtime.delegation_service = FakeService()
+        try:
+            await runner.submit(sid, {'prompt': 'offline', 'route': {'cli': 'claude'}})
+            await runtime.tasks[sid]
+            session = runtime.store.get(sid)
+            assert session['status'] == 'completed'
+            assert [i['status'] for i in session['config']['todos']['items']] == ['completed', 'in_progress', 'pending']
+            todo_events = [e for e in runtime.store.events(sid) if e['type'] == 'todo']
+            assert len(todo_events) == 1
+            assert todo_events[0]['data']['items'][0] == {'text': 'Read the code', 'status': 'completed'}
         finally:
             await runner.close()
             runtime.store.close()
@@ -204,8 +251,12 @@ def test_cli_config_allows_boxfox_tools_and_waits_for_children():
     binding = Binding('http://127.0.0.1:9/mcp', 'secret-token')
     args, env = cli_config('claude', ['claude', '-p'], {}, binding, timeout=1800)
     allowed = args[args.index('--allowedTools') + 1].split(',')
-    assert allowed == ['mcp__boxfox__delegate_task', 'mcp__boxfox__list_agents', 'mcp__boxfox__child_status']
+    assert allowed == ['mcp__boxfox__delegate_task', 'mcp__boxfox__list_agents', 'mcp__boxfox__child_status',
+                       'mcp__boxfox__todo_write', 'mcp__boxfox__todo_read']
+    assert args[args.index('--disallowedTools') + 1] == 'TodoWrite'
     assert env['MCP_TOOL_TIMEOUT'] == '1800000'
     codex_args, _ = cli_config('codex', ['codex', 'exec'], {}, binding, timeout=1800)
     assert 'mcp_servers.boxfox.tool_timeout_sec=1800' in codex_args
+    assert 'mcp_servers.boxfox.tools.todo_write.approval_mode="approve"' in codex_args
+    assert not any('delegate_task.approval_mode' in a for a in codex_args)
     assert all('secret-token' not in a for a in args + codex_args)

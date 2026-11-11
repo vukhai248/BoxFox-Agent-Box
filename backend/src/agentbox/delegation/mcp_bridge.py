@@ -38,12 +38,19 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
         config = {'mcpServers': {'boxfox': {'command': command, 'args': server_args}}}
         args += ['--mcp-config', json.dumps(config)]
         # Headless plan/acceptEdits modes deny MCP tools that are not allowed up front.
-        args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in ('delegate_task', 'list_agents', 'child_status'))]
+        args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in (
+            'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read'))]
+        # BoxFox keeps the to-do list; Claude's built-in one would be a second, hidden list.
+        args += ['--disallowedTools', 'TodoWrite']
         env['MCP_TOOL_TIMEOUT'] = str(timeout * 1000)
     elif cli == 'codex':
         for key, value in {'command': command, 'args': server_args,
                            'env_vars': ['BOXFOX_DELEGATION_TOKEN'], 'tool_timeout_sec': timeout}.items():
             args += ['-c', 'mcp_servers.boxfox.' + key + '=' + json.dumps(value)]
+        # Turns run with approval_policy="never", which refuses MCP tools that would ask first. The
+        # to-do tools only touch BoxFox's own list for this task, never the project, so allow them.
+        for tool in ('todo_write', 'todo_read'):
+            args += ['-c', f'mcp_servers.boxfox.tools.{tool}.approval_mode="approve"']
     elif cli == 'opencode':
         config = json.loads(env.get('OPENCODE_CONFIG_CONTENT', '{}'))
         config.setdefault('mcp', {})['boxfox'] = {'type': 'local', 'command': [command, *server_args],
@@ -102,6 +109,9 @@ class TurnBridge:
                 result = await self.service.delegate(sid, arguments)
             elif name == 'list_agents' and not arguments:
                 result = await self.service.list_agents()
+            elif name in ('todo_write', 'todo_read'):
+                from .. import todos
+                result = todos.call(self.service.store, sid, name, arguments)
             elif name == 'child_status' and set(arguments) == {'childId'} and isinstance(arguments['childId'], str):
                 result = self.service.child_status(sid, arguments['childId'])
                 if inspect.isawaitable(result):
