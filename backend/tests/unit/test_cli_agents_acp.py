@@ -451,3 +451,24 @@ def test_runner_drives_an_acp_agent_with_boxfox_tools_and_resume(tmp_path, monke
     assert next(m for m in sent if m['method'] == 'session/set_mode')['params']['modeId'] == 'plan'
     answers = [m['result'] for m in sent if m['method'] is None and m['result'] and 'outcome' in m['result']]
     assert answers and all(a['outcome'] == {'outcome': 'selected', 'optionId': 'no'} for a in answers)
+
+
+def test_runner_and_shim_carry_non_ascii_text_both_ways(tmp_path, monkeypatch):
+    # Windows pipes default to the ANSI code page: the shim must still read and write UTF-8
+    # ("—" was written as cp1252 byte 0x97 and the turn failed with CLI_AGENT_PROTOCOL).
+    monkeypatch.setenv('FAKE_LOG', str(tmp_path / 'acp.log'))
+    monkeypatch.delenv('PYTHONIOENCODING', raising=False)
+    monkeypatch.delenv('PYTHONUTF8', raising=False)
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, FAKE_ACP_AGENT)
+        try:
+            await runner.submit(sid, {'prompt': 'Đã—ạ xong', 'route': {'cli': 'agy', 'modelId': 'gemini-3.8-flash', 'effort': 'medium'}})
+            await runtime.tasks[sid]
+            session = runtime.store.get(sid)
+            assert session['status'] == 'completed', runtime.store.events(sid)[-1]
+            assert session['messages'][-1]['content'] == 'Checking. Đã—ạ '
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

@@ -230,7 +230,16 @@ def choose_mode(agent, sid, session, mode):
             return
 
 
+def utf8_stdio():
+    """The runner writes and reads UTF-8; Windows pipes would default to the ANSI code page
+    (cp1252 writes "—" as byte 0x97, which the runner cannot decode)."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main(argv):
+    utf8_stdio()
     if '--' not in argv:
         emit({'type': 'error', 'message': 'usage: acp_shim.py -- <agent command>'})
         return 2

@@ -387,8 +387,13 @@ class CliRunner:
                             data = {'usage': data, 'target': {'cli': config['route']['cli']}}
                         emit(kind, data)
                     remember_session()
-                except (ValueError, TypeError, KeyError):
+                except (json.JSONDecodeError, UnicodeDecodeError):
                     raise CliAgentError('CLI_AGENT_PROTOCOL', 'CLI returned invalid JSON stream data.') from None
+                except (ValueError, TypeError, KeyError) as error:
+                    # Valid JSON BoxFox could not handle: say so, with the event kind, for the log.
+                    kind = value.get('type') if isinstance(value, dict) else type(value).__name__
+                    raise CliAgentError('CLI_AGENT_PROTOCOL', f'BoxFox could not handle a CLI event ({kind}: '
+                                        f'{type(error).__name__}: {str(error)[:200]}).') from None
 
         async def execute():
             nonlocal process, readers, bridge, binding
