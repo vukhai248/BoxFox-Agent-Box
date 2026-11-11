@@ -384,6 +384,27 @@ def test_model_choice_uses_level_ids_or_options_and_fails_closed():
     assert not acp_shim.choose_model(FakeAgent('ask'), 's', session, 'claude-opus-5-5', None)
 
 
+def test_effort_levels_come_from_the_chosen_model_not_the_default():
+    # OpenCode lists the default model's levels at session start; DeepSeek offers none/high/max.
+    start = {'configOptions': [
+        {'id': 'model', 'category': 'model', 'options': [{'value': 'opencode/big'}, {'value': 'opencode/deepseek-v4.1-flash-free'}]},
+        {'id': 'variant', 'category': 'thought_level', 'options': [{'value': 'low'}, {'value': 'medium'}, {'value': 'high'}]}]}
+    after = {'configOptions': [start['configOptions'][0],
+        {'id': 'variant', 'category': 'thought_level', 'options': [{'value': 'none'}, {'value': 'high'}, {'value': 'max'}]}]}
+
+    class Switching(FakeAgent):
+        def request(self, method, params, timeout=None):
+            super().request(method, params, timeout)
+            return after if params.get('configId') == 'model' else {}
+
+    agent = Switching('full-machine')
+    assert acp_shim.choose_model(agent, 's', start, 'opencode/deepseek-v4.1-flash-free', 'medium')
+    assert [c[1]['configId'] for c in agent.calls] == ['model']  # "medium" is not sent
+    agent = Switching('full-machine')
+    assert acp_shim.choose_model(agent, 's', start, 'opencode/deepseek-v4.1-flash-free', 'max')
+    assert agent.calls[-1][1] == {'sessionId': 's', 'configId': 'variant', 'value': 'max'}
+
+
 FAKE_ACP_AGENT = r'''
 import json, os, sys
 log = open(os.environ['FAKE_LOG'], 'a', encoding='utf-8')

@@ -210,8 +210,11 @@ def choose_model(agent, sid, session, model, effort):
     option = _options(session, 'model')
     values = [o.get('value') for o in (option or {}).get('options') or [] if isinstance(o, dict)]
     if option and model in values:
-        agent.request('session/set_config_option', {'sessionId': sid, 'configId': option['id'], 'value': model})
-        level = _options(session, 'thought_level')
+        reply = agent.request('session/set_config_option', {'sessionId': sid, 'configId': option['id'], 'value': model})
+        # The levels belong to the chosen model: use the options the agent sent back after the
+        # switch, not the default model's (OpenCode's free DeepSeek has no "medium").
+        current = reply if isinstance(reply, dict) and reply.get('configOptions') else session
+        level = _options(current, 'thought_level')
         levels = [o.get('value') for o in (level or {}).get('options') or [] if isinstance(o, dict)]
         if effort and level and effort in levels:
             agent.request('session/set_config_option', {'sessionId': sid, 'configId': level['id'], 'value': effort})
