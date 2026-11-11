@@ -220,6 +220,9 @@ class CliScanner:
                         if row["supported"] else "Detected; an execution adapter is not available yet.")
         if cli == "opencode":
             row["notes"] += " Restrictive permission modes are unavailable for OpenCode v2."
+            # OpenCode 2 allows its tools without asking: BoxFox runs it only in Full access.
+            if not re.match(r'^(?:opencode\s+)?v?1\.', version or '', re.I):
+                row["fullAccessOnly"] = True
         return row, launch if row["supported"] else None
 
     async def _probe(self, command: list[str]) -> str | None:

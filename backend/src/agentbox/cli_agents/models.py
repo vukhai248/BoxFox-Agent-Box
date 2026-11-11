@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tempfile
 import tomllib
 
 from .process import terminate_tree
@@ -100,6 +102,19 @@ def parse_opencode(output):
     return list(rows.values())
 
 
+def opencode_levels(output):
+    """`acp_shim.py --levels` output → {model id: levels}; "default" is the model's own, not a level."""
+    for line in reversed(output.splitlines()):
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and value.get('type') == 'levels' and isinstance(value.get('models'), dict):
+            return {model: [lv for lv in levels if isinstance(lv, str) and _EFFORT.fullmatch(lv) and lv != 'default']
+                    for model, levels in value['models'].items() if isinstance(levels, list)}
+    return {}
+
+
 _AGY_LEVELS = ('low', 'medium', 'high')
 
 
@@ -170,9 +185,15 @@ class ModelCatalog:
     def invalidate(self, cli):
         self.cache.pop(cli, None)
 
-    async def _output(self, cli, args):
+    async def _output(self, cli, args, *, acp_levels=False):
         command = await self.scanner.command(cli)
+        if acp_levels:
+            # Through the ACP shim, which only lists each model's thought levels (no prompt).
+            command = [sys.executable, str(Path(__file__).with_name('acp_shim.py')), '--levels', '--', *command]
         options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {'start_new_session': True}
+        if acp_levels:
+            # The listing opens an agent session; keep it out of the project folder.
+            options['cwd'] = tempfile.gettempdir()
         proc = None
         readers = []
 
@@ -226,9 +247,21 @@ class ModelCatalog:
         elif cli == 'opencode':
             try:
                 output = await self._output(cli, ['models', '--verbose'])
+                verbose = True
             except ValueError:
                 output = await self._output(cli, ['models'])
+                verbose = False
             rows = parse_opencode(output)
+            if not verbose:
+                # OpenCode 2 lists names only; its ACP config options carry the real levels
+                # (DeepSeek: low/high/max, no "medium"). Keep the guess if that fails.
+                try:
+                    levels = opencode_levels(await self._output(cli, ['acp'], acp_levels=True))
+                except (OSError, ValueError):
+                    levels = {}
+                for row in rows:
+                    if row['id'] in levels:
+                        row['efforts'] = levels[row['id']]
         elif cli == 'agy':
             rows = parse_agy(await self._output(cli, ['models']))
         else:

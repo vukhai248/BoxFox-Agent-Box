@@ -227,3 +227,49 @@ def test_agy_levels_group_into_one_model_with_efforts():
     ]
 
 
+
+
+FAKE_OPENCODE_2 = r'''
+import json, sys
+args = sys.argv[1:]
+if args == ["--version"]: print("opencode v2.0.32")
+elif args == ["models", "--verbose"]: sys.exit(2)
+elif args == ["models"]: print("opencode/deepseek-v4.1-flash-free\nopencode/big\nother/none")
+elif args == ["acp"]:
+    LEVELS = {"opencode/deepseek-v4.1-flash-free": ["low", "high", "max", "default"], "opencode/big": ["low", "medium", "high"]}
+    model = {"id": "model", "category": "model", "options": [{"value": m} for m in LEVELS]}
+    def level(m): return {"id": "variant", "category": "thought_level", "options": [{"value": v} for v in LEVELS[m]]}
+    def send(m): sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+    for raw in sys.stdin:
+        m = json.loads(raw); i = m.get("id"); method = m.get("method"); p = m.get("params") or {}
+        if method == "initialize": send({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": 1}})
+        elif method == "session/new": send({"jsonrpc": "2.0", "id": i, "result": {"sessionId": "s1", "configOptions": [model, level("opencode/big")]}})
+        elif method == "session/set_config_option": send({"jsonrpc": "2.0", "id": i, "result": {"configOptions": [model, level(p["value"])]}})
+        elif method == "session/prompt": raise AssertionError("listing levels must not prompt")
+else: raise AssertionError(args)
+'''
+
+
+def test_opencode_2_levels_come_from_its_acp_options(tmp_path):
+    # `opencode models` in v2 has no metadata; guessing gave DeepSeek "medium", which it refuses.
+    script = tmp_path / 'opencode2.py'
+    script.write_text(FAKE_OPENCODE_2, encoding='utf-8')
+
+    async def run():
+        s = CliScanner(commands={'opencode': [sys.executable, str(script)]})
+        return {row['id']: row['efforts'] for row in (await s.models('opencode'))['models']}
+    efforts = asyncio.run(run())
+    assert efforts['opencode/deepseek-v4.1-flash-free'] == ['low', 'high', 'max']
+    assert efforts['opencode/big'] == ['low', 'medium', 'high']
+    assert efforts['other/none'] == []
+
+
+def test_scan_marks_opencode_2_as_full_access_only(tmp_path):
+    script = tmp_path / 'opencode2.py'
+    script.write_text(FAKE_OPENCODE_2, encoding='utf-8')
+
+    async def run():
+        s = CliScanner(commands={'opencode': [sys.executable, str(script)]})
+        return next(a for a in (await s.scan())['agents'] if a['id'] == 'opencode')
+    row = asyncio.run(run())
+    assert row['fullAccessOnly'] is True

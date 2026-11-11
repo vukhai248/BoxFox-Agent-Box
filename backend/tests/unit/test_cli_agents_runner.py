@@ -227,3 +227,21 @@ print(json.dumps({'type':'result','subtype':'success','result':payload}),flush=T
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+def test_opencode_2_outside_full_access_says_what_to_do(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, 'raise SystemExit("must not start")')
+
+        async def scan():
+            return {'agents': [{'id': 'opencode', 'version': 'opencode v2.0.32'}]}
+        runner.scanner.scan = scan  # the runner reads the version from the scan
+        try:
+            with pytest.raises(CliAgentError) as caught:
+                await runner.submit(sid, {'prompt': 'hi', 'route': {'cli': 'opencode', 'modelId': 'opencode/x'}})
+            assert caught.value.code == 'CLI_AGENT_PERMISSION_UNSUPPORTED'
+            assert 'OpenCode only runs with Full access' in str(caught.value)
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

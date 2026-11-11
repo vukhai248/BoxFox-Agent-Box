@@ -220,6 +220,10 @@ class CliRunner:
                 if hasattr(adapter, 'wrap_command'):
                     args = adapter.wrap_command(args)
             except ValueError:
+                if getattr(adapter, '_full_only', False):
+                    raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED',
+                                        f"{names[route['cli']]} only runs with Full access: switch the permission mode to "
+                                        "Full access, or choose another agent.", 409) from None
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
             config['route'] = route
             state = config.setdefault('cliAgentState', {})

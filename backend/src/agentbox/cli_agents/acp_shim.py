@@ -241,8 +241,39 @@ def utf8_stdio():
             stream.reconfigure(encoding='utf-8', errors='replace')
 
 
+def list_levels(command, cwd):
+    """`--levels`: the thought levels the agent offers for each model, read from its own config
+    options (switching models sends no prompt, so this costs no tokens). One JSON line."""
+    agent = Agent(command, cwd, {'mode': 'ask'})
+    agent.replaying = True  # session updates are not output here
+    try:
+        agent.request('initialize', {
+            'protocolVersion': 1,
+            'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
+            'clientInfo': {'name': 'boxfox', 'version': '1'},
+        })
+        session = agent.request('session/new', {'cwd': cwd, 'mcpServers': []})
+        sid = session.get('sessionId')
+        option = _options(session, 'model')
+        models = [o.get('value') for o in (option or {}).get('options') or [] if isinstance(o, dict) and o.get('value')]
+        levels = {}
+        for model in models if option and sid else []:
+            try:
+                reply = agent.request('session/set_config_option', {'sessionId': sid, 'configId': option['id'], 'value': model})
+            except RequestError:
+                continue
+            level = _options(reply if isinstance(reply, dict) and reply.get('configOptions') else {}, 'thought_level')
+            levels[model] = [o.get('value') for o in (level or {}).get('options') or [] if isinstance(o, dict) and o.get('value')]
+        emit({'type': 'levels', 'models': levels})
+        return 0
+    finally:
+        agent.close()
+
+
 def main(argv):
     utf8_stdio()
+    if '--levels' in argv and '--' in argv:
+        return list_levels(argv[argv.index('--') + 1:], os.getcwd())
     if '--' not in argv:
         emit({'type': 'error', 'message': 'usage: acp_shim.py -- <agent command>'})
         return 2
