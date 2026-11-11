@@ -80,6 +80,8 @@ class TurnBridge:
         self.modes = {}
         # Project folder of each bound turn (browser uploads may only use files from it).
         self.workspaces = {}
+        # Per-turn browser state (the page's address, sites whose notes were shown).
+        self.turns = {}
         self.runner = None
         self.endpoint = None
 
@@ -97,12 +99,14 @@ class TurnBridge:
         self.bindings[token] = sid
         self.modes[token] = mode
         self.workspaces[token] = workspace
+        self.turns[token] = {}
         return Binding(self.endpoint, token)
 
     async def revoke(self, binding):
         self.bindings.pop(binding.token, None)
         self.modes.pop(binding.token, None)
         self.workspaces.pop(binding.token, None)
+        self.turns.pop(binding.token, None)
 
     async def _call(self, request):
         auth = request.headers.get('Authorization', '')
@@ -124,8 +128,11 @@ class TurnBridge:
                 result = await self.service.list_agents()
             elif name in BROWSER_TOOL_NAMES:
                 from .. import browser_bridge
+                store_path = getattr(self.service.store, 'path', None)
                 result = await browser_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'),
-                                                   workspace=self.workspaces.get(token))
+                                                   workspace=self.workspaces.get(token),
+                                                   notes_dir=str(Path(store_path).parent) if store_path else None,
+                                                   turn=self.turns.setdefault(token, {}))
             elif name in ('todo_write', 'todo_read'):
                 from .. import todos
                 result = todos.call(self.service.store, sid, name, arguments)
@@ -147,6 +154,7 @@ class TurnBridge:
         self.bindings.clear()
         self.modes.clear()
         self.workspaces.clear()
+        self.turns.clear()
         if self.runner is not None:
             await self.runner.cleanup()
             self.runner = None
