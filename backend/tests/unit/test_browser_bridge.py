@@ -168,3 +168,58 @@ def test_actions_need_more_than_ask_mode_and_are_forwarded_otherwise(monkeypatch
         assert done['done'] == 'Clicked button "Save" [ref=e5]'
         assert 'Invalid arguments' in bad['error']
     asyncio.run(scenario())
+
+
+def test_upload_only_takes_files_from_the_project_folder(tmp_path, monkeypatch):
+    async def scenario():
+        seen = []
+
+        async def handler(request):
+            seen.append(await request.json())
+            return web.json_response({'done': 'Attached 1 file'})
+
+        runner, url = await _fake_desktop(handler)
+        monkeypatch.setenv('BOXFOX_BROWSER_URL', url)
+        monkeypatch.setenv('BOXFOX_BROWSER_TOKEN', 't')
+        project = tmp_path / 'project'
+        (project / 'docs').mkdir(parents=True)
+        (project / 'docs' / 'cv.pdf').write_bytes(b'%PDF')
+        (tmp_path / 'secret.txt').write_text('x')
+        try:
+            ok = await browser_bridge.call('s', 'browser_upload', {'ref': 'e1', 'paths': ['docs/cv.pdf']},
+                                           mode='auto', workspace=str(project))
+            outside = await browser_bridge.call('s', 'browser_upload', {'ref': 'e1', 'paths': ['../secret.txt']},
+                                                mode='auto', workspace=str(project))
+            absolute = await browser_bridge.call('s', 'browser_upload', {'ref': 'e1', 'paths': [str(tmp_path / 'secret.txt')]},
+                                                 mode='auto', workspace=str(project))
+            missing = await browser_bridge.call('s', 'browser_upload', {'ref': 'e1', 'paths': ['nope.txt']},
+                                                mode='auto', workspace=str(project))
+            no_project = await browser_bridge.call('s', 'browser_upload', {'ref': 'e1', 'paths': ['docs/cv.pdf']}, mode='auto')
+        finally:
+            await runner.cleanup()
+        assert ok == {'done': 'Attached 1 file', 'note': browser_bridge.UNTRUSTED}
+        assert seen == [{'viewId': 's', 'tool': 'upload', 'args': {'ref': 'e1', 'paths': [str((project / 'docs' / 'cv.pdf').resolve())]}}]
+        assert 'outside the project folder' in outside['error']
+        assert 'outside the project folder' in absolute['error']
+        assert 'not a file' in missing['error']
+        assert 'project folder' in no_project['error']
+    asyncio.run(scenario())
+
+
+def test_asking_the_owner_works_in_any_mode(monkeypatch):
+    async def scenario():
+        async def handler(request):
+            body = await request.json()
+            return web.json_response({'answer': 'picked', 'element': {'role': 'button', 'name': 'Pay', 'ref': 'e9'},
+                                      'echo': body})
+
+        runner, url = await _fake_desktop(handler)
+        monkeypatch.setenv('BOXFOX_BROWSER_URL', url)
+        monkeypatch.setenv('BOXFOX_BROWSER_TOKEN', 't')
+        try:
+            result = await browser_bridge.call('s', 'browser_ask_owner', {'kind': 'pick', 'reason': 'Which Pay button?'}, mode='ask')
+        finally:
+            await runner.cleanup()
+        assert result['answer'] == 'picked' and result['element']['ref'] == 'e9'
+        assert result['echo']['tool'] == 'ask_owner'
+    asyncio.run(scenario())

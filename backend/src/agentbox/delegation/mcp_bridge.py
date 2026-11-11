@@ -78,10 +78,12 @@ class TurnBridge:
         self.bindings = {}
         # Permission mode of each bound turn (browser navigation needs more than "ask").
         self.modes = {}
+        # Project folder of each bound turn (browser uploads may only use files from it).
+        self.workspaces = {}
         self.runner = None
         self.endpoint = None
 
-    async def bind(self, sid, *, mode='ask'):
+    async def bind(self, sid, *, mode='ask', workspace=None):
         if self.runner is None:
             app = web.Application(client_max_size=1024 * 1024)
             app.router.add_post('/mcp', self._call)
@@ -94,11 +96,13 @@ class TurnBridge:
         token = secrets.token_urlsafe(32)
         self.bindings[token] = sid
         self.modes[token] = mode
+        self.workspaces[token] = workspace
         return Binding(self.endpoint, token)
 
     async def revoke(self, binding):
         self.bindings.pop(binding.token, None)
         self.modes.pop(binding.token, None)
+        self.workspaces.pop(binding.token, None)
 
     async def _call(self, request):
         auth = request.headers.get('Authorization', '')
@@ -120,7 +124,8 @@ class TurnBridge:
                 result = await self.service.list_agents()
             elif name in BROWSER_TOOL_NAMES:
                 from .. import browser_bridge
-                result = await browser_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'))
+                result = await browser_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'),
+                                                   workspace=self.workspaces.get(token))
             elif name in ('todo_write', 'todo_read'):
                 from .. import todos
                 result = todos.call(self.service.store, sid, name, arguments)
@@ -141,6 +146,7 @@ class TurnBridge:
     async def close(self):
         self.bindings.clear()
         self.modes.clear()
+        self.workspaces.clear()
         if self.runner is not None:
             await self.runner.cleanup()
             self.runner = None

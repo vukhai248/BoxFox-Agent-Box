@@ -395,7 +395,7 @@ class CliRunner:
             if supports_mcp(config['route']['cli'], config.get('_cliVersion')):
                 from ..delegation.service import service_for
                 bridge = TurnBridge(service_for(self.runtime))
-                binding = await bridge.bind(sid, mode=config.get('_cliMode', 'ask'))
+                binding = await bridge.bind(sid, mode=config.get('_cliMode', 'ask'), workspace=cwd)
                 launch_args, launch_env = cli_config(config['route']['cli'], args, env, binding,
                                                      version=config.get('_cliVersion'),
                                                      timeout=min(self.timeout, config.get('deadlineSeconds', self.timeout)))
