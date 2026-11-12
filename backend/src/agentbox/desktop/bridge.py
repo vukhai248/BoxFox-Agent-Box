@@ -267,10 +267,10 @@ async def _act_one(prov, sid, window, action, turn, grants, approve):
     if do == 'type':
         # Replace the field's text with real keystrokes (what file dialogs need).
         await prov.act('focus', ref, headed=True)
-        await prov.press('ctrl+a', app=window['app'], headed=True)
+        await prov.press('ctrl+a', window_id=window['id'], headed=True)
         return await prov.act('type', ref, value or '', headed=True)
     if do == 'press':
-        return await prov.press(action.get('keys') or '', app=window['app'], headed=True)
+        return await prov.press(action.get('keys') or '', window_id=window['id'], headed=True)
     if do == 'paste':
         saved = None
         try:
@@ -281,7 +281,7 @@ async def _act_one(prov, sid, window, action, turn, grants, approve):
             await prov.clipboard_set(value or '')
             if ref:
                 await prov.act('focus', ref, headed=True)
-            return await prov.press('ctrl+v', app=window['app'], headed=True)
+            return await prov.press('ctrl+v', window_id=window['id'], headed=True)
         finally:
             # Owner's decision: give the clipboard back right after the paste.
             try:

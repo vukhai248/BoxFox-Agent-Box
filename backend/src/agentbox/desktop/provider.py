@@ -80,7 +80,7 @@ class DesktopProvider:
     async def snapshot(self, window_id, *, root=None, depth=None): raise NotImplementedError
     async def find(self, window_id, *, role=None, name=None, text=None): raise NotImplementedError
     async def act(self, verb, ref, *args, headed=False): raise NotImplementedError
-    async def press(self, keys, *, app, headed=False): raise NotImplementedError
+    async def press(self, keys, *, app=None, window_id=None, headed=False): raise NotImplementedError
     async def screenshot(self, window_id): raise NotImplementedError
     async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None): raise NotImplementedError
     async def launch(self, app, *, args=()): raise NotImplementedError
@@ -159,8 +159,10 @@ class AgentDesktopProvider(DesktopProvider):
     async def act(self, verb, ref, *args, headed=False):
         return await self.run(verb, ref, *args, headed=headed)
 
-    async def press(self, keys, *, app, headed=False):
-        return await self.run('press', keys, '--app', app, headed=headed)
+    async def press(self, keys, *, app=None, window_id=None, headed=False):
+        # By window: a UWP app (Calculator) runs under a host process, so its exe name is not found.
+        target = ['--window-id', window_id] if window_id else ['--app', app]
+        return await self.run('press', keys, *target, headed=headed)
 
     async def screenshot(self, window_id):
         with tempfile.TemporaryDirectory(prefix='boxfox-desktop-') as tmp:

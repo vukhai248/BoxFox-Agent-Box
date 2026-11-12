@@ -35,7 +35,7 @@ class FakeProvider(DesktopProvider):
         self.calls.append(('act', verb, ref, args, headed))
         return {'disposition': {'delivery': 'delivered_verified'}}
 
-    async def press(self, keys, *, app, headed=False):
+    async def press(self, keys, *, app=None, window_id=None, headed=False):
         self.calls.append(('press', keys, headed))
         if self.fail_press:
             raise DesktopError('ACTION_FAILED', 'press failed')
