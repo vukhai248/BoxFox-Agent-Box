@@ -160,9 +160,22 @@ class AgentDesktopProvider(DesktopProvider):
         return await self.run(verb, ref, *args, headed=headed)
 
     async def press(self, keys, *, app=None, window_id=None, headed=False):
-        # By window: a UWP app (Calculator) runs under a host process, so its exe name is not found.
         target = ['--window-id', window_id] if window_id else ['--app', app]
-        return await self.run('press', keys, *target, headed=headed)
+        try:
+            return await self.run('press', keys, *target, headed=headed)
+        except DesktopError as error:
+            # agent-desktop 1.2 cannot target a hosted UWP app (Calculator runs under
+            # ApplicationFrameHost). Bring exactly that window to the front, check it really has
+            # focus, then press into the foreground; anything else in front → refuse, never type
+            # into the wrong app.
+            if not (headed and window_id and error.code in ('APP_NOT_FOUND', 'WINDOW_NOT_FOUND')):
+                raise
+            await self.run('focus-window', '--window-id', window_id, headed=True)
+            focused = [w for w in await self.windows() if w.get('focused')]
+            if [w.get('id') for w in focused] != [window_id]:
+                raise DesktopError('FOCUS_NOT_CONFIRMED', 'Could not bring the window to the front safely; '
+                                                          'no keys were sent.')
+            return await self.run('press', keys, headed=True)
 
     async def screenshot(self, window_id):
         with tempfile.TemporaryDirectory(prefix='boxfox-desktop-') as tmp:

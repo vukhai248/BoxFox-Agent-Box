@@ -264,3 +264,31 @@ def test_full_access_needs_no_card_and_advance_suggests_until_quit():
     run('desktop_act', act, prov=prov, mode='advance', approve=approve)
     run('desktop_act', act, prov=prov, mode='auto', approve=approve)
     assert suggested == ['session', 'message']
+
+
+def test_press_into_a_hosted_uwp_window_focuses_it_and_checks_before_typing():
+    from agentbox.desktop.provider import AgentDesktopProvider
+    calls = []
+    focused = {'id': 'w-7'}
+
+    async def runner(argv):
+        args = argv[1:]
+        calls.append(args)
+        if args[:2] == ['--headed', 'press'] and '--window-id' in args:
+            return 1, json.dumps({'ok': False, 'error': {'code': 'APP_NOT_FOUND', 'message': 'not found'}})
+        if args[:1] == ['list-windows']:
+            return 0, json.dumps({'ok': True, 'data': [
+                {'id': 'w-7', 'app_name': 'CalculatorApp.exe', 'title': 'Calc', 'is_focused': focused['id'] == 'w-7'},
+                {'id': 'w-8', 'app_name': 'Notepad.exe', 'title': 'N', 'is_focused': focused['id'] == 'w-8'}]})
+        return 0, json.dumps({'ok': True, 'data': {'disposition': {'delivery': 'delivered_unverified'}}})
+
+    prov = AgentDesktopProvider('agent-desktop.exe', runner=runner)
+    asyncio.run(prov.press('7', window_id='w-7', headed=True))
+    assert ['--headed', 'focus-window', '--window-id', 'w-7'] in calls and calls[-1] == ['--headed', 'press', '7']
+    # Something else stays in front: refuse, send nothing untargeted.
+    calls.clear()
+    focused['id'] = 'w-8'
+    with pytest.raises(DesktopError) as caught:
+        asyncio.run(prov.press('7', window_id='w-7', headed=True))
+    assert caught.value.code == 'FOCUS_NOT_CONFIRMED'
+    assert ['--headed', 'press', '7'] not in calls
