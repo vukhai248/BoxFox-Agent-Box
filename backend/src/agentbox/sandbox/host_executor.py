@@ -358,6 +358,49 @@ class HostExecutor:
         self.overlay = overlay
         self._prepared = False
         self._capture_module = None
+        #: Khung của ảnh chụp gần nhất theo phiên: {'x','y','width','height'} trên màn hình ảo.
+        #: Toạ độ `computer_use` / `inspect_element` là pixel của ẢNH đó (model chỉ thấy ảnh); ảnh một
+        #: cửa sổ hay màn hình phụ có gốc khác (0,0), nên phải cộng gốc trước khi gửi input.
+        self._frames = {}
+
+    # -- CUA: khung toạ độ của ảnh chụp ----------------------------------------
+
+    def _image_point(self, session, x, y):
+        """Toạ độ màn hình của điểm (x, y) trên ảnh chụp gần nhất của phiên.
+
+        Chỉ đổi khi điểm nằm trong ảnh; điểm ngoài ảnh không thể đến từ ảnh nên giữ nguyên. Chưa
+        chụp lần nào thì cũng giữ nguyên (gốc 0,0 như trước).
+        """
+        frame = self._frames.get(session)
+        if not frame:
+            return x, y
+        if 0 <= x < frame['width'] and 0 <= y < frame['height']:
+            return x + frame['x'], y + frame['y']
+        return x, y
+
+    def _screen_args(self, session, args):
+        """Bản sao `args` với mọi toạ độ (x/y, toX/toY, path) đổi từ ảnh sang màn hình."""
+        if not self._frames.get(session) or not isinstance(args, dict):
+            return args
+        out = dict(args)
+        for kx, ky in (('x', 'y'), ('toX', 'toY')):
+            try:
+                px, py = int(args.get(kx)), int(args.get(ky))
+            except (TypeError, ValueError):
+                continue
+            out[kx], out[ky] = self._image_point(session, px, py)
+        path = args.get('path')
+        if isinstance(path, (list, tuple)):
+            points = []
+            for point in path:
+                try:
+                    px, py = int(point[0]), int(point[1])
+                except (TypeError, ValueError, IndexError, KeyError):
+                    points.append(point)
+                    continue
+                points.append(list(self._image_point(session, px, py)))
+            out['path'] = points
+        return out
 
     # -- CUA: chuẩn bị nền tảng (H5) -----------------------------------------
 
@@ -562,7 +605,7 @@ class HostExecutor:
                                 'không gửi thao tác nào', holder=holder)
         self._overlay_resume()
         if name == 'inspect_element':
-            return self._inspect_element(args)
+            return self._inspect_element(self._screen_args(session, args))
         # Đích đã phân giải trước khi hỏi quyền (nếu có) được dùng lại; nếu lúc đó chưa xác định
         # được vì app chưa mở, giờ mới mở rồi phân giải lại — quyền đã được duyệt ở bước trên.
         target, source, failure = await self._target_for_call(args, session, plan)
@@ -793,6 +836,9 @@ class HostExecutor:
             'target': payload_target,
             'captureOrigin': origin,
             'captureSize': {'width': dimensions[0], 'height': dimensions[1]},
+            # Một quy ước duy nhất cho model: toạ độ là pixel của ảnh này; BoxFox tự cộng gốc.
+            'coordinates': 'x/y for computer_use and inspect_element are pixels of this image; '
+                           'BoxFox maps them to the screen (do not add captureOrigin yourself)',
             'sha256': sha256_of(data),
             'label': {'integrity': 'khong_tin_duoc', 'confidentiality': 'noi_bo',
                       'source_kind': 'screen_capture',
@@ -813,6 +859,8 @@ class HostExecutor:
             # Đích "cả máy": viền phủ toàn màn hình ảo qua cửa sổ tổng hợp (J0.6). `_screen_window()`
             # đã tự nuốt lỗi đọc kích thước màn hình nên nhánh này không bao giờ làm hỏng ảnh chụp.
             self._overlay_note(self._screen_window())
+        self._frames[session] = {'x': origin['x'], 'y': origin['y'],
+                                 'width': dimensions[0], 'height': dimensions[1]}
         if shot.occluded:
             payload['occluded'] = True
         caption = args.get('caption')
@@ -871,6 +919,7 @@ class HostExecutor:
             return error_result(UNSUPPORTED_ACTION_CODE,
                                 'hành động %r chưa có trên host (nhận: %s)'
                                 % (action or '', ', '.join(CUA_ACTIONS)))
+        args = self._screen_args(session, args)
         window, code, why = self._input_target(args, target)
         if window is None:
             return error_result(code, 'không xác định được cửa sổ đích cho %s' % action,
@@ -912,14 +961,23 @@ class HostExecutor:
         """
         win_platform = self._desktop_platform()
         if action == 'type':
-            return input_module.type_text(str(args.get('text') or ''), window=window,
-                                          platform=win_platform)
+            checked = self._refuse_password_focus()
+            outcome = input_module.type_text(str(args.get('text') or ''), window=window,
+                                             platform=win_platform)
+            return self._note_password_check(outcome, checked)
         if action == 'key':
             modifiers = args.get('modifiers') or args.get('keys') or ()
             if isinstance(modifiers, str):
                 modifiers = [part for part in re.split(r'[+,]', modifiers) if part]
-            return input_module.press_key(str(args.get('key') or ''), modifiers=tuple(modifiers),
-                                          window=window, platform=win_platform)
+            key = str(args.get('key') or '')
+            # Một phím ra chữ (không kèm Ctrl/Alt/Win) cũng là gõ: gõ mật khẩu từng phím không được
+            # lách qua chốt của `type`.
+            types_text = len(key) == 1 and not {str(m).strip().lower() for m in modifiers} & {
+                'ctrl', 'control', 'alt', 'win', 'meta', 'cmd', 'super'}
+            checked = self._refuse_password_focus() if types_text else True
+            outcome = input_module.press_key(key, modifiers=tuple(modifiers),
+                                             window=window, platform=win_platform)
+            return self._note_password_check(outcome, checked)
         if action == 'stroke':
             # `stroke` đi theo CẢ danh sách điểm, nên nó không cần một cặp (x, y) mở đầu — nhưng nó
             # là một cú kéo nhiều điểm, nên nó nhận cùng chốt điểm cuối như `drag`.
@@ -949,6 +1007,36 @@ class HostExecutor:
         outcome = input_module.click(x, y, window=window, button=button, platform=win_platform)
         if action == 'double_click':
             outcome = input_module.click(x, y, window=window, button=button, platform=win_platform)
+        return outcome
+
+    def _refuse_password_focus(self):
+        """Ném ``PASSWORD_FIELD_REFUSED`` nếu tiêu điểm bàn phím đang ở ô mật khẩu.
+
+        Trả ``True`` khi đã kiểm và không phải ô mật khẩu, ``False`` khi không kiểm được (không có UI
+        Automation, ví dụ máy thiếu ``comtypes``, hoặc Linux chưa có AT-SPI) — khi đó vẫn gõ như trước
+        và kết quả ghi rõ là chưa kiểm.
+        """
+        if self._desktop_family() != 'windows':
+            return False
+        try:
+            from .win import uia
+            from .win.input import is_password_element
+            element = uia.focused_element(platform=self._desktop_platform())
+        except Exception:
+            return False
+        if not isinstance(element, dict):
+            return False
+        # `focused_element` trả dạng của `build_subtree`: thuộc tính UIA nằm trong `payload`.
+        if is_password_element(element) or is_password_element(element.get('payload')):
+            from .win.errors import PASSWORD_FIELD_REFUSED
+            raise PlatformError(PASSWORD_FIELD_REFUSED,
+                                'Từ chối gõ vào ô mật khẩu — BoxFox không nhập bí mật; nhờ người dùng điền.')
+        return True
+
+    @staticmethod
+    def _note_password_check(outcome, checked):
+        if not checked and isinstance(outcome, dict):
+            return {**outcome, 'passwordCheck': 'unavailable'}
         return outcome
 
     def _gesture(self, input_module, name, *args, **kwargs):

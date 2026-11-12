@@ -369,6 +369,10 @@ class UiaAccessor:
     def focus(self, handle: Any) -> bool:
         raise NotImplementedError
 
+    def focused_element(self) -> dict[str, Any] | None:
+        """Phần tử đang có tiêu điểm bàn phím (payload như ``build_subtree``), hoặc ``None``."""
+        raise NotImplementedError
+
     def reset(self) -> None:
         """Bỏ trạng thái COM sau một lần treo (tuỳ chọn)."""
 
@@ -448,8 +452,13 @@ class ComUiaAccessor(UiaAccessor):
             nodes.append(self._normalize(found.GetElement(index)))
         return nodes
 
-    def _normalize(self, element: Any) -> dict[str, Any]:
-        cached = True
+    def focused_element(self) -> dict[str, Any] | None:
+        self.initialize()
+        element = self._uia.GetFocusedElement()
+        # Không qua CacheRequest: đọc thuộc tính trực tiếp (chỉ một phần tử).
+        return None if element is None else self._normalize(element, cached=False)
+
+    def _normalize(self, element: Any, cached: bool = True) -> dict[str, Any]:
         control_type = _read_property(element, UIA_ControlTypePropertyId, cached)
         role = control_type_name(control_type)
         name = str(_read_property(element, UIA_NamePropertyId, cached) or "")
@@ -744,6 +753,12 @@ class UiaSession:
             )
         return node
 
+    def focused_element(self) -> dict[str, Any] | None:
+        """Phần tử có tiêu điểm bàn phím (qua watchdog), hoặc ``None``."""
+        accessor = self.accessor
+        self.initialize()
+        return self._call("focused_element", lambda: accessor.focused_element())
+
     # -- hành động ---------------------------------------------------------
     def resolve(self, token: str) -> UiaNode:
         return self._to_node(self.registry.resolve(token))
@@ -861,6 +876,12 @@ def invoke(
 
 def focus(token: str, *, platform: WindowsPlatform | None = None, session: UiaSession | None = None) -> dict[str, Any]:
     return (session or get_session(platform)).focus(token)
+
+
+def focused_element(*, platform: WindowsPlatform | None = None,
+                    session: UiaSession | None = None) -> dict[str, Any] | None:
+    """Phần tử có tiêu điểm bàn phím, dùng để từ chối gõ vào ô mật khẩu trước khi gửi phím."""
+    return (session or get_session(platform)).focused_element()
 
 
 def node_payload(node: UiaNode) -> dict[str, Any]:

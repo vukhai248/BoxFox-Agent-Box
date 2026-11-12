@@ -30,6 +30,14 @@ def _clean_state():
     reset_win_state()
 
 
+@pytest.fixture(autouse=True)
+def _no_real_ui_automation(monkeypatch):
+    """Typing checks the focused element through UIA; tests must never query the real desktop."""
+    def unavailable(*, platform=None, session=None):
+        raise win_errors.PlatformError(win_errors.UIA_UNAVAILABLE, 'UIA is not used in tests')
+    monkeypatch.setattr('agentbox.sandbox.win.uia.focused_element', unavailable)
+
+
 class _SessionRows:
     """Sổ phiên tối thiểu cho `SessionTargetStore` (get/update_config, `KeyError` như thật)."""
 
@@ -482,3 +490,96 @@ def test_the_lease_file_lives_in_the_profile_directory(tmp_path):
     raw = json.loads(control.lease.path.read_text(encoding='utf-8'))
     assert raw['holder'] == dc.HOLDER_HUMAN
     assert raw['epoch'] == control.snapshot()['epoch'] == 1
+
+
+# ------------------------------------------------- khung toạ độ của ảnh (C0)
+
+def _window_away_from_origin():
+    return make_window(hwnd=4343, title='Notepad', rect=(500, 300, 900, 600),
+                       extended_bounds=(500, 300, 900, 600))
+
+
+def test_a_click_on_a_window_image_lands_on_the_window(tmp_path):
+    # The model reads x/y off the window image; the window sits at (500, 300) on screen.
+    window = _window_away_from_origin()
+    executor, _control, _fake = build(tmp_path, windows=[window])
+    shot = run(executor, 'computer_screen_capture', {'windowId': 4343})
+    assert shot['captureOrigin'] == {'x': 500, 'y': 300}
+    assert 'pixels of this image' in shot['coordinates']
+    payload = run(executor, 'computer_use', {'action': 'click', 'x': 20, 'y': 30, 'windowId': 4343})
+    assert payload.get('is_error') is not True, payload
+    assert payload['point'] == {'x': 520, 'y': 330}
+
+
+def test_inspect_element_reads_the_same_image_frame(tmp_path, monkeypatch):
+    window = _window_away_from_origin()
+    executor, _control, _fake = build(tmp_path, windows=[window])
+    run(executor, 'computer_screen_capture', {'windowId': 4343})
+    seen = {}
+
+    def fake_inspect(x, y, *, platform=None, **kwargs):
+        seen['point'] = (x, y)
+        return {'windowId': 4343}
+
+    monkeypatch.setattr('agentbox.agent_core.inspect_host.inspect_element', fake_inspect)
+    run(executor, 'inspect_element', {'x': 12, 'y': 34})
+    assert seen['point'] == (512, 334)
+
+
+def test_a_point_outside_the_image_is_left_as_is_and_frames_are_per_session(tmp_path):
+    window = _window_away_from_origin()
+    executor, _control, _fake = build(tmp_path, windows=[window])
+    run(executor, 'computer_screen_capture', {'windowId': 4343})
+    # 650 is wider than the 400px image: it cannot come from it, so it is already a screen point.
+    payload = run(executor, 'computer_use', {'action': 'click', 'x': 650, 'y': 350, 'windowId': 4343})
+    assert payload['point'] == {'x': 650, 'y': 350}
+    assert executor._screen_args('another-session', {'x': 20, 'y': 30}) == {'x': 20, 'y': 30}
+
+
+def test_drag_and_stroke_points_are_mapped_from_the_image(tmp_path):
+    window = _window_away_from_origin()
+    executor, _control, _fake = build(tmp_path, windows=[window])
+    run(executor, 'computer_screen_capture', {'windowId': 4343})
+    out = executor._screen_args('sess-1', {'x': 1, 'y': 2, 'toX': 3, 'toY': 4, 'path': [[5, 6], [7, 8]]})
+    assert (out['x'], out['y'], out['toX'], out['toY']) == (501, 302, 503, 304)
+    assert out['path'] == [[505, 306], [507, 308]]
+
+
+# ------------------------------------------- ô mật khẩu đang có tiêu điểm (C0)
+
+def _focus(monkeypatch, element):
+    def fake_focused(*, platform=None, session=None):
+        if isinstance(element, Exception):
+            raise element
+        return element
+    monkeypatch.setattr('agentbox.sandbox.win.uia.focused_element', fake_focused)
+
+
+def test_typing_into_a_focused_password_field_is_refused(tmp_path, monkeypatch):
+    executor, _control, fake = build(tmp_path)
+    _focus(monkeypatch, {'name': 'Password', 'payload': {'isPassword': True}})
+    payload = run(executor, 'computer_use', {'action': 'type', 'text': 'hunter2'})
+    assert payload['errorCode'] == win_errors.PASSWORD_FIELD_REFUSED
+    assert fake.sent_events == []
+
+
+def test_one_key_at_a_time_into_a_password_field_is_refused_but_shortcuts_are_not(tmp_path, monkeypatch):
+    executor, _control, fake = build(tmp_path)
+    _focus(monkeypatch, {'payload': {'isPassword': True}})
+    payload = run(executor, 'computer_use', {'action': 'key', 'key': 'h'})
+    assert payload['errorCode'] == win_errors.PASSWORD_FIELD_REFUSED
+    assert fake.sent_events == []
+    # Enter and Ctrl+A do not type text into the field.
+    assert run(executor, 'computer_use', {'action': 'key', 'key': 'enter'}).get('is_error') is not True
+    assert run(executor, 'computer_use', {'action': 'key', 'key': 'a', 'modifiers': 'ctrl'}).get('is_error') is not True
+
+
+def test_typing_without_ui_automation_still_works_and_says_it_was_not_checked(tmp_path, monkeypatch):
+    executor, _control, fake = build(tmp_path)
+    _focus(monkeypatch, win_errors.PlatformError(win_errors.UIA_UNAVAILABLE, 'no comtypes'))
+    payload = run(executor, 'computer_use', {'action': 'type', 'text': 'hello'})
+    assert payload.get('is_error') is not True
+    assert payload['passwordCheck'] == 'unavailable'
+    _focus(monkeypatch, {'payload': {'isPassword': False}})
+    payload = run(executor, 'computer_use', {'action': 'type', 'text': 'hello'})
+    assert 'passwordCheck' not in payload
