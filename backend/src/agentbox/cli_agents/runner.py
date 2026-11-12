@@ -209,6 +209,9 @@ class CliRunner:
                     from .. import browser_bridge
                     if browser_bridge.endpoint() is not None:
                         turn_prompt += ' ' + browser_bridge.PROMPT_HINT
+                    from ..desktop import bridge as desktop_bridge
+                    if desktop_bridge.available():
+                        turn_prompt += ' ' + desktop_bridge.PROMPT_HINT
                 if pr_mode:
                     from ..pull_requests.descriptions import NOTICE
                     turn_prompt += '\n\n' + NOTICE

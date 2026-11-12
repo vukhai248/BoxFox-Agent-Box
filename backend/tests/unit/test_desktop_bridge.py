@@ -1,0 +1,246 @@
+"""Desktop tools (CUA plan C1): permissions, grants, refs, clipboard, coordinates — with a fake provider."""
+import asyncio
+import json
+
+import pytest
+
+from agentbox.desktop import bridge
+from agentbox.desktop.provider import DesktopError, DesktopProvider, locate, nfc
+
+
+class FakeProvider(DesktopProvider):
+    name = 'fake'
+
+    def __init__(self, app='Notepad.exe', title='t.txt - Notepad', bounds=None):
+        self.calls = []
+        self.clipboard = 'owner text'
+        self.win = {'id': 'w-1', 'app': app, 'title': title, 'focused': True, 'minimized': False,
+                    'bounds': bounds or {'x': 100, 'y': 50, 'width': 816, 'height': 608}, 'pid': 1}
+        self.fail_press = False
+
+    async def windows(self, app=None):
+        return [dict(self.win)]
+
+    async def snapshot(self, window_id, *, root=None, depth=None):
+        self.calls.append(('snapshot', window_id, root))
+        return {'complete': True, 'tree': {'role': 'window', 'name': 't.txt - Notepad', 'children': [
+            {'role': 'textfield', 'name': 'Editor', 'ref_id': '@s9abc:e1', 'value': 'hello'},
+            {'role': 'textfield', 'name': 'Password', 'ref_id': '@s9abc:e2', 'value': 'hunter2'},
+            {'role': 'group', 'children': [{'role': 'button', 'name': 'Hu\u0309y', 'ref_id': '@s9abc:e3'}]}]}}
+
+    async def find(self, window_id, *, role=None, name=None, text=None):
+        return [{'ref_id': '@s9abc:e3', 'role': 'button', 'name': 'Hủy'}]
+
+    async def act(self, verb, ref, *args, headed=False):
+        self.calls.append(('act', verb, ref, args, headed))
+        return {'disposition': {'delivery': 'delivered_verified'}}
+
+    async def press(self, keys, *, app, headed=False):
+        self.calls.append(('press', keys, headed))
+        if self.fail_press:
+            raise DesktopError('ACTION_FAILED', 'press failed')
+        return {'disposition': {'delivery': 'delivered_unverified'}}
+
+    async def screenshot(self, window_id):
+        import base64, struct, zlib
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 800, 600, 8, 2, 0, 0, 0))
+               + chunk(b'IEND', b''))
+        return base64.b64encode(png).decode()
+
+    async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None):
+        self.calls.append(('gui', verb, x, y, to_x, to_y, button))
+        return {}
+
+    async def launch(self, app, *, args=()):
+        self.calls.append(('launch', app))
+        return {'app': 'notepad.exe', 'window': {'id': 'w-9'}}
+
+    async def close(self, app):
+        self.calls.append(('close', app))
+        return {}
+
+    async def clipboard_get(self):
+        return self.clipboard
+
+    async def clipboard_set(self, text):
+        self.calls.append(('clip', text))
+        self.clipboard = text
+        return {}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_grants(monkeypatch):
+    monkeypatch.setattr(bridge, '_UNTIL_QUIT', set())
+    monkeypatch.setattr(bridge, '_OPENED', set())
+
+
+def run(name, args, *, prov, mode='auto', turn=None, approve=None, profile_dir=None):
+    return asyncio.run(bridge.call('sid-1', name, args, mode=mode, turn=turn if turn is not None else {},
+                                   approve=approve, prov=prov, profile_dir=profile_dir))
+
+
+def approver(answer, seen):
+    async def approve(sid, app, summary):
+        seen.append((app, summary))
+        return answer
+    return approve
+
+
+def test_reading_works_in_ask_mode_and_acting_does_not():
+    prov = FakeProvider()
+    assert run('desktop_windows', {}, prov=prov, mode='ask')['windows'][0]['id'] == 'w-1'
+    turn = {}
+    tree = run('desktop_observe', {'window': 'w-1'}, prov=prov, mode='ask', turn=turn)['tree']
+    assert 'e1 textfield "Editor" = "hello"' in tree
+    assert 'e2 textfield "Password" = [hidden]' in tree and 'hunter2' not in tree
+    assert 'e3 button "Hủy"' in tree  # NFC
+    assert 'error' in run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'click', 'ref': 'e3'}]},
+                          prov=prov, mode='ask', turn=turn)
+
+
+def test_headless_actions_use_short_refs_and_need_no_approval():
+    prov = FakeProvider()
+    turn = {}
+    run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'set_value', 'ref': 'e1', 'value': 'x'},
+                                                           {'do': 'click', 'ref': 'e3'}]}, prov=prov, turn=turn)
+    assert [r['ok'] for r in out['results']] == [True, True]
+    assert ('act', 'set-value', '@s9abc:e1', ('x',), False) in prov.calls
+    assert ('act', 'click', '@s9abc:e3', (), False) in prov.calls
+
+
+def test_a_ref_before_any_snapshot_is_refused():
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'click', 'ref': 'e3'}]}, prov=FakeProvider())
+    assert out['results'][0]['code'] == 'NO_SNAPSHOT'
+
+
+def test_real_input_asks_once_per_message_and_remembers_the_scope(tmp_path):
+    prov = FakeProvider()
+    seen = []
+    turn = {}
+    run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
+    typed = {'window': 'w-1', 'actions': [{'do': 'type', 'ref': 'e1', 'value': 'abc'}]}
+    # Not available here → refused, nothing typed.
+    assert run('desktop_act', typed, prov=prov, turn=turn)['results'][0]['code'] == 'APPROVAL_UNAVAILABLE'
+    # "For this message": one card, then no more cards in the same turn.
+    assert run('desktop_act', typed, prov=prov, turn=turn, approve=approver('message', seen))['results'][0]['ok']
+    assert run('desktop_act', typed, prov=prov, turn=turn, approve=approver('message', seen))['results'][0]['ok']
+    assert len(seen) == 1 and seen[0][0] == 'Notepad.exe'
+    assert ('act', 'type', '@s9abc:e1', ('abc',), True) in prov.calls  # real keystrokes
+    # A new message asks again.
+    turn2 = {'desktop_snaps': dict(turn['desktop_snaps'])}
+    run('desktop_act', typed, prov=prov, turn=turn2, approve=approver('once', seen))
+    assert len(seen) == 2
+    run('desktop_act', typed, prov=prov, turn=turn2, approve=approver('once', seen))
+    assert len(seen) == 3  # "once" is not remembered
+
+
+def test_until_quit_and_always_grants(tmp_path):
+    prov = FakeProvider()
+    seen = []
+    turn = {'desktop_snaps': {'w-1': 's9abc'}}
+    act = {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'ctrl+s'}]}
+    run('desktop_act', act, prov=prov, turn=turn, approve=approver('session', seen))
+    run('desktop_act', act, prov=prov, turn={'desktop_snaps': {'w-1': 's9abc'}}, approve=approver('once', seen))
+    assert len(seen) == 1  # until BoxFox closes: no card in a new message
+    bridge._UNTIL_QUIT.clear()
+    run('desktop_act', act, prov=prov, turn={}, approve=approver('always', seen), profile_dir=str(tmp_path))
+    assert json.loads((tmp_path / 'desktop-grants.json').read_text())['notepad'] == ['input']
+    bridge._UNTIL_QUIT.clear()
+    run('desktop_act', act, prov=prov, turn={}, approve=approver('once', seen), profile_dir=str(tmp_path))
+    assert len(seen) == 2  # saved grant: no card
+
+
+def test_denied_input_sends_nothing():
+    prov = FakeProvider()
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'ctrl+s'}]}, prov=prov,
+              approve=approver(None, []))
+    assert out['results'][0]['code'] == 'INPUT_DENIED'
+    assert not [c for c in prov.calls if c[0] == 'press']
+
+
+def test_hard_floor_before_any_card():
+    prov = FakeProvider()
+    seen = []
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'win+r'}]}, prov=prov,
+              approve=approver('message', seen))
+    assert out['results'][0]['code'] == 'KEY_COMBO_BLOCKED' and not seen
+    turn = {'desktop_snaps': {'w-1': 's9abc'}}
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'type', 'ref': 'e1',
+                                                            'value': 'sk-ant-api03-' + 'x' * 40}]},
+              prov=prov, turn=turn, approve=approver('message', seen))
+    assert out['results'][0]['code'] == 'SECRET_TEXT_REFUSED' and not seen
+    uac = FakeProvider(app='consent.exe', title='User Account Control')
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'click', 'ref': 'e1'}]}, prov=uac, turn=turn)
+    assert out['code'] == 'SYSTEM_WINDOW_REFUSED'
+
+
+def test_paste_gives_the_clipboard_back_even_when_it_fails():
+    prov = FakeProvider()
+    turn = {'desktop_snaps': {'w-1': 's9abc'}}
+    act = {'window': 'w-1', 'actions': [{'do': 'paste', 'ref': 'e1', 'value': "print('x')"}]}
+    assert run('desktop_act', act, prov=prov, turn=turn, approve=approver('message', []))['results'][0]['ok']
+    assert prov.clipboard == 'owner text'
+    assert ('press', 'ctrl+v', True) in prov.calls
+    prov.fail_press = True
+    out = run('desktop_act', act, prov=prov, turn=turn)
+    assert out['results'][0]['ok'] is False and prov.clipboard == 'owner text'
+
+
+def test_gui_maps_screenshot_pixels_and_refuses_a_moved_window():
+    prov = FakeProvider()
+    turn = {}
+    seen = []
+    assert 'error' in run('desktop_gui', {'window': 'w-1', 'do': 'click', 'x': 10, 'y': 10}, prov=prov, turn=turn,
+                          approve=approver('message', seen))
+    shot = run('desktop_screenshot', {'window': 'w-1'}, prov=prov, turn=turn)
+    assert (shot['width'], shot['height']) == (800, 600)
+    run('desktop_gui', {'window': 'w-1', 'do': 'drag', 'x': 10, 'y': 20, 'toX': 110, 'toY': 20}, prov=prov,
+        turn=turn, approve=approver('message', seen))
+    # 816-wide window, 800-wide picture: 8px invisible border on the left.
+    assert ('gui', 'drag', 118, 70, 218, 70, None) in prov.calls
+    prov.win['bounds'] = {'x': 300, 'y': 50, 'width': 816, 'height': 608}
+    out = run('desktop_gui', {'window': 'w-1', 'do': 'click', 'x': 10, 'y': 20}, prov=prov, turn=turn)
+    assert out['code'] == 'WINDOW_MOVED'
+
+
+def test_launch_and_close_rules():
+    prov = FakeProvider()
+    assert 'error' in run('desktop_launch', {'app': 'powershell'}, prov=prov)
+    assert 'error' in run('desktop_launch', {'app': r'C:\Windows\System32\cmd.exe'}, prov=prov)
+    assert run('desktop_launch', {'app': 'powershell'}, prov=prov, mode='full-machine')['ok']
+    assert 'error' in run('desktop_close', {'app': 'obs64'}, prov=prov)  # not opened by an agent
+    assert run('desktop_launch', {'app': 'notepad'}, prov=prov)['ok']
+    assert run('desktop_close', {'app': 'notepad.exe'}, prov=prov)['ok']
+
+
+def test_unavailable_driver_and_bad_arguments():
+    assert 'not available' in asyncio.run(bridge.call('s', 'desktop_windows', {}, mode='auto'))['error']
+    assert 'Invalid arguments' in run('desktop_windows', {'nope': 1}, prov=FakeProvider())['error']
+
+
+def test_locate_checks_the_checksum(tmp_path):
+    exe = tmp_path / 'agent-desktop.exe'
+    exe.write_bytes(b'binary')
+    import hashlib
+    (tmp_path / 'agent-desktop.exe.sha256').write_text(hashlib.sha256(b'binary').hexdigest())
+    assert locate([exe]) == (exe, None)
+    (tmp_path / 'agent-desktop.exe.sha256').write_text('0' * 64)
+    path, reason = locate([exe])
+    assert path is None and 'checksum' in reason
+    assert nfc('Hu\u0309y') == 'Hủy'
+
+
+def test_cli_config_offers_desktop_tools_only_when_installed(monkeypatch):
+    from agentbox.delegation import mcp_bridge
+    binding = mcp_bridge.Binding('http://127.0.0.1:1/mcp', 'tok')
+    monkeypatch.setattr(mcp_bridge, '_desktop_on', lambda: False)
+    args, env = mcp_bridge.cli_config('claude', [], {}, binding)
+    assert 'desktop_act' not in ' '.join(args) and 'BOXFOX_DESKTOP_TOOLS' not in env
+    monkeypatch.setattr(mcp_bridge, '_desktop_on', lambda: True)
+    args, env = mcp_bridge.cli_config('claude', [], {}, binding)
+    assert 'mcp__boxfox__desktop_act' in ' '.join(args) and env['BOXFOX_DESKTOP_TOOLS'] == '1'
+    args, env = mcp_bridge.cli_config('agy', [], {}, binding)
+    assert {'name': 'BOXFOX_DESKTOP_TOOLS', 'value': '1'} in json.loads(env['BOXFOX_ACP_MCP'])[0]['env']

@@ -1,0 +1,211 @@
+"""Desktop provider: Vercel agent-desktop (Rust CLI, Apache-2.0) driven through its JSON envelope.
+
+The provider is the only place that knows agent-desktop's command line. `DesktopProvider` is the
+interface the bridge uses, so another provider (BoxFox UIA, HCU) can replace it later.
+
+Where the executable comes from, first match wins:
+1. `BOXFOX_AGENT_DESKTOP` (a full path),
+2. `%LOCALAPPDATA%\\BoxFox\\tools\\agent-desktop\\agent-desktop.exe` (where BoxFox-App puts it),
+3. `agent-desktop` on PATH.
+When a `<exe>.sha256` file sits next to it, the hash must match or the provider stays off.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unicodedata
+from pathlib import Path
+
+#: Run time per call. A snapshot of a big Electron window takes ~3 s; launch can take longer.
+DEFAULT_TIMEOUT = 30.0
+_OUTPUT_LIMIT = 8 * 1024 * 1024
+
+
+class DesktopError(Exception):
+    def __init__(self, code, message, details=None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details or {}
+
+
+def nfc(text):
+    """Windows UI text can arrive decomposed ("Hủy" as u + marks): compare names after NFC."""
+    return unicodedata.normalize('NFC', str(text or ''))
+
+
+def _default_candidates():
+    env = os.environ.get('BOXFOX_AGENT_DESKTOP')
+    if env:
+        yield Path(env)
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        name = 'agent-desktop.exe' if sys.platform == 'win32' else 'agent-desktop'
+        yield Path(local) / 'BoxFox' / 'tools' / 'agent-desktop' / name
+    found = shutil.which('agent-desktop')
+    if found:
+        yield Path(found)
+
+
+def locate(candidates=None):
+    """(path, None) for a usable executable, or (None, reason)."""
+    reason = 'agent-desktop is not installed'
+    for path in candidates if candidates is not None else _default_candidates():
+        if not path or not Path(path).is_file():
+            continue
+        digest_file = Path(str(path) + '.sha256')
+        if digest_file.is_file():
+            expected = digest_file.read_text(encoding='utf-8', errors='replace').split()[:1]
+            actual = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+            if not expected or expected[0].lower() != actual:
+                reason = f'agent-desktop at {path} does not match its checksum'
+                continue
+        return Path(path), None
+    return None, reason
+
+
+class DesktopProvider:
+    """What the bridge needs from a desktop driver. Every method returns plain dicts."""
+
+    name = 'none'
+
+    async def windows(self, app=None): raise NotImplementedError
+    async def snapshot(self, window_id, *, root=None, depth=None): raise NotImplementedError
+    async def find(self, window_id, *, role=None, name=None, text=None): raise NotImplementedError
+    async def act(self, verb, ref, *args, headed=False): raise NotImplementedError
+    async def press(self, keys, *, app, headed=False): raise NotImplementedError
+    async def screenshot(self, window_id): raise NotImplementedError
+    async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None): raise NotImplementedError
+    async def launch(self, app, *, args=()): raise NotImplementedError
+    async def close(self, app): raise NotImplementedError
+    async def clipboard_get(self): raise NotImplementedError
+    async def clipboard_set(self, text): raise NotImplementedError
+
+
+class AgentDesktopProvider(DesktopProvider):
+    name = 'agent-desktop'
+
+    def __init__(self, executable, *, runner=None, timeout=DEFAULT_TIMEOUT):
+        self.executable = str(executable)
+        self.timeout = timeout
+        # Tests replace the process call: runner(argv) -> (returncode, stdout text).
+        self._runner = runner
+
+    async def _exec(self, argv, timeout):
+        if self._runner is not None:
+            return await self._runner(argv)
+        options = {'creationflags': subprocess.CREATE_NO_WINDOW} if os.name == 'nt' else {}
+        proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.PIPE, **options)
+        try:
+            out, _err = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise DesktopError('DESKTOP_TIMEOUT', 'The desktop driver did not answer in time.')
+        return proc.returncode, out[:_OUTPUT_LIMIT].decode('utf-8', errors='replace')
+
+    async def run(self, *args, headed=False, timeout=None):
+        """One agent-desktop command; returns `data`, raises `DesktopError` with its code."""
+        argv = [self.executable, *(['--headed'] if headed else []), *[str(a) for a in args]]
+        _code, text = await self._exec(argv, timeout or self.timeout)
+        try:
+            envelope = json.loads(text.strip().splitlines()[-1]) if text.strip() else {}
+        except ValueError:
+            raise DesktopError('DESKTOP_PROTOCOL', 'The desktop driver returned unreadable output.')
+        if not envelope.get('ok'):
+            error = envelope.get('error') or {}
+            raise DesktopError(str(error.get('code') or 'DESKTOP_FAILED'),
+                               str(error.get('message') or 'The desktop action failed.'),
+                               {k: error[k] for k in ('suggestion', 'disposition') if k in error})
+        return envelope.get('data')
+
+    async def windows(self, app=None):
+        data = await self.run('list-windows', *(['--app', app] if app else []))
+        rows = data if isinstance(data, list) else []
+        return [{'id': w.get('id'), 'app': w.get('app_name'), 'title': nfc(w.get('title')),
+                 'focused': bool(w.get('is_focused')), 'minimized': bool(w.get('minimized')),
+                 'bounds': w.get('bounds'), 'pid': w.get('pid')} for w in rows if isinstance(w, dict)]
+
+    async def snapshot(self, window_id, *, root=None, depth=None):
+        args = ['snapshot', '--window-id', window_id, '--timeout-ms', '8000']
+        if root:
+            args += ['--root', root]
+        if depth:
+            args += ['--max-depth', int(depth)]
+        return await self.run(*args)
+
+    async def find(self, window_id, *, role=None, name=None, text=None):
+        args = ['find', '--window-id', window_id]
+        if role:
+            args += ['--role', role]
+        if text:
+            args += ['--text', text]
+        data = await self.run(*args)
+        matches = (data or {}).get('matches', []) if isinstance(data, dict) else []
+        if name:
+            # Exact name match after NFC (agent-desktop's own --name misses decomposed text).
+            matches = [m for m in matches if nfc(m.get('name')) == nfc(name)]
+        return matches
+
+    async def act(self, verb, ref, *args, headed=False):
+        return await self.run(verb, ref, *args, headed=headed)
+
+    async def press(self, keys, *, app, headed=False):
+        return await self.run('press', keys, '--app', app, headed=headed)
+
+    async def screenshot(self, window_id):
+        with tempfile.TemporaryDirectory(prefix='boxfox-desktop-') as tmp:
+            path = Path(tmp) / 'window.png'
+            await self.run('screenshot', '--window-id', window_id, str(path))
+            return base64.b64encode(path.read_bytes()).decode('ascii')
+
+    async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None):
+        if verb == 'drag':
+            return await self.run('drag', f'--from-xy={x},{y}', f'--to-xy={to_x},{to_y}',
+                                  '--duration', 400, headed=True)
+        if verb == 'scroll':
+            # `to_y` doubles as the wheel lines here: positive up, negative down.
+            return await self.run('mouse-wheel', f'--x={x}', f'--y={y}', f'--dy={int(to_y or -3)}', headed=True)
+        if verb == 'move':
+            return await self.run('mouse-move', f'--xy={x},{y}', headed=True)
+        args = ['mouse-click', f'--xy={x},{y}']
+        if verb == 'double_click':
+            args += ['--count', 2]
+        if button and button != 'left':
+            args += ['--button', button]
+        return await self.run(*args, headed=True)
+
+    async def launch(self, app, *, args=()):
+        extra = []
+        for arg in args:
+            extra += [f'--arg={arg}']
+        return await self.run('launch', app, *extra, '--timeout', 15000, timeout=25)
+
+    async def close(self, app):
+        return await self.run('close-app', app)
+
+    async def clipboard_get(self):
+        data = await self.run('clipboard-get')
+        return data.get('text') if isinstance(data, dict) else None
+
+    async def clipboard_set(self, text):
+        return await self.run('clipboard-set', text)
+
+
+def default_provider():
+    """The provider for this machine, or None (with the reason) when desktop control is off."""
+    if sys.platform != 'win32' and not os.environ.get('BOXFOX_AGENT_DESKTOP'):
+        return None, 'desktop control is only wired for Windows hosts for now'
+    path, reason = locate()
+    if path is None:
+        return None, reason
+    return AgentDesktopProvider(path), None

@@ -38,3 +38,16 @@ def _no_real_cli_agents(monkeypatch):
         return original(self, cli)
 
     monkeypatch.setattr(scan.CliScanner, '_discover', guarded)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_desktop(monkeypatch):
+    """Tests never drive the owner's real desktop: the desktop driver counts as not installed.
+
+    Tests of the desktop tools pass a fake provider (`prov=`) or set the cache themselves.
+    """
+    try:
+        from agentbox.desktop import bridge
+    except Exception:  # pragma: no cover - package not importable in this run
+        return
+    monkeypatch.setattr(bridge, '_provider_cache', {'value': (None, 'not used in tests')})

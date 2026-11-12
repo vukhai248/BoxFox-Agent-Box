@@ -40,10 +40,14 @@ from agentbox.todos import TOOLS as TODO_TOOLS  # noqa: E402
 from agentbox.browser_bridge import TOOLS as BROWSER_TOOLS  # noqa: E402
 
 TOOLS = TOOLS + TODO_TOOLS + BROWSER_TOOLS
+# Desktop tools only where the harness found the desktop driver (cli_config sets this).
+if os.environ.get('BOXFOX_DESKTOP_TOOLS') == '1':
+    from agentbox.desktop.bridge import TOOLS as DESKTOP_TOOLS  # noqa: E402
+    TOOLS = TOOLS + DESKTOP_TOOLS
 
 
 def _content(result):
-    """MCP content for a tool result; a PNG (browser_screenshot) goes as an image block."""
+    """MCP content for a tool result; a PNG (browser/desktop screenshot) goes as an image block."""
     image = result.get('image') if isinstance(result, dict) else None
     prefix = 'data:image/png;base64,'
     if isinstance(image, str) and image.startswith(prefix):

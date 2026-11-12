@@ -12,8 +12,15 @@ import sys
 from aiohttp import web
 
 from ..browser_bridge import TOOL_NAMES as _BROWSER_TOOLS
+from ..desktop import bridge as desktop_bridge
 
 BROWSER_TOOL_NAMES = tuple(_BROWSER_TOOLS)
+DESKTOP_TOOL_NAMES = desktop_bridge.TOOL_NAMES
+
+
+def _desktop_on():
+    """Desktop tools are offered only where the driver is installed (they cost tokens every turn)."""
+    return desktop_bridge.available()
 
 
 @dataclass(frozen=True)
@@ -41,12 +48,20 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
     command = sys.executable
     server_args = [str(Path(__file__).with_name('mcp_server.py')), binding.endpoint]
     env['BOXFOX_DELEGATION_TOKEN'] = binding.token
+    desktop = DESKTOP_TOOL_NAMES if _desktop_on() else ()
+    # The stdio server lists the desktop tools only when told to (env, inherited by the CLI).
+    if desktop:
+        env['BOXFOX_DESKTOP_TOOLS'] = '1'
+    else:
+        env.pop('BOXFOX_DESKTOP_TOOLS', None)
     if cli == 'claude':
         config = {'mcpServers': {'boxfox': {'command': command, 'args': server_args}}}
         args += ['--mcp-config', json.dumps(config)]
         # Headless plan/acceptEdits modes deny MCP tools that are not allowed up front.
+        # (BoxFox checks desktop permissions itself: mode, per-app grants for real input.)
         args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in (
-            'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *BROWSER_TOOL_NAMES))]
+            'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *BROWSER_TOOL_NAMES,
+            *desktop))]
         # BoxFox keeps the to-do list; Claude's built-in one would be a second, hidden list.
         args += ['--disallowedTools', 'TodoWrite']
         env['MCP_TOOL_TIMEOUT'] = str(timeout * 1000)
@@ -57,12 +72,18 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
         # Turns run with approval_policy="never", which refuses MCP tools that would ask first. The
         # to-do tools only touch BoxFox's own list for this task, never the project; the browser
         # tools only reach this task's in-app browser (navigation is checked by BoxFox), so allow them.
-        for tool in ('todo_write', 'todo_read', *BROWSER_TOOL_NAMES):
+        for tool in ('todo_write', 'todo_read', *BROWSER_TOOL_NAMES, *desktop):
             args += ['-c', f'mcp_servers.boxfox.tools.{tool}.approval_mode="approve"']
+        if desktop:
+            args += ['-c', 'mcp_servers.boxfox.env_vars=' + json.dumps(['BOXFOX_DELEGATION_TOKEN',
+                                                                        'BOXFOX_DESKTOP_TOOLS'])]
     elif _acp(cli, version):
         # ACP: the shim hands this server to the session; the token stays out of argv.
+        server_env = [{'name': 'BOXFOX_DELEGATION_TOKEN', 'value': binding.token}]
+        if desktop:
+            server_env.append({'name': 'BOXFOX_DESKTOP_TOOLS', 'value': '1'})
         env['BOXFOX_ACP_MCP'] = json.dumps([{'name': 'boxfox', 'command': command, 'args': server_args,
-                                             'env': [{'name': 'BOXFOX_DELEGATION_TOKEN', 'value': binding.token}]}])
+                                             'env': server_env}])
     elif cli == 'opencode':
         config = json.loads(env.get('OPENCODE_CONFIG_CONTENT', '{}'))
         config.setdefault('mcp', {})['boxfox'] = {'type': 'local', 'command': [command, *server_args],
@@ -140,6 +161,12 @@ class TurnBridge:
                                                    workspace=self.workspaces.get(token),
                                                    notes_dir=str(Path(store_path).parent) if store_path else None,
                                                    turn=self.turns.setdefault(token, {}))
+            elif name in DESKTOP_TOOL_NAMES and _desktop_on():
+                store_path = getattr(self.service.store, 'path', None)
+                result = await desktop_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'),
+                                                   turn=self.turns.setdefault(token, {}),
+                                                   profile_dir=str(Path(store_path).parent) if store_path else None,
+                                                   approve=self._approve_input)
             elif name in ('todo_write', 'todo_read'):
                 from .. import todos
                 result = todos.call(self.service.store, sid, name, arguments)
@@ -156,6 +183,33 @@ class TurnBridge:
             if isinstance(exc, DelegateError):
                 return web.json_response({'code': exc.code, 'error': exc.message}, status=exc.status)
             return web.json_response({'error': 'Invalid delegation request.'}, status=400)
+
+    async def _approve_input(self, sid, app, summary):
+        """Approval card for real keyboard/mouse in one app; returns the grant scope or None.
+
+        Uses the harness's own decision flow (card in the app, the turn waits for the answer).
+        """
+        runtime = getattr(self.service, 'runtime', None)
+        decide = getattr(runtime, 'decision', None)
+        if decide is None:
+            return None
+        session = runtime.store.get(sid)
+        label = app.removesuffix('.exe') if app else 'this app'
+        outcome = await decide(session, 'request_approval', {
+            'action': f'Use the real mouse and keyboard in {label}',
+            'reason': f'{summary}. While it works the agent moves your cursor and types; do not type at the same time.',
+            'options': [{'id': 'approve', 'label': 'Allow once', 'kind': 'approve'},
+                        {'id': 'message', 'label': 'For this message'},
+                        {'id': 'session', 'label': 'Until BoxFox closes'},
+                        {'id': 'always', 'label': f'Always for {label}'},
+                        {'id': 'reject', 'label': 'Deny', 'kind': 'reject'}]})
+        resume = getattr(runtime, 'resume', None)
+        if callable(resume):
+            resume(sid)  # the CLI turn keeps running after the answer
+        if not isinstance(outcome, dict) or outcome.get('status') != 'approved':
+            return None
+        return {'approve': 'once', 'message': 'message', 'session': 'session',
+                'always': 'always'}.get(str(outcome.get('choice') or ''))
 
     async def close(self):
         self.bindings.clear()
