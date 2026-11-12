@@ -41,6 +41,7 @@ from ..agent_core import cua_target as cua_target_module
 from ..agent_core import permissions as permissions_module
 from . import output_refs
 from . import host_session_ops
+from . import cua_guard
 from .win.errors import PlatformError
 
 #: Mã lỗi cho công cụ v1 chưa có trên host. Có mã để model phân biệt "chưa làm" với "hỏng".
@@ -960,6 +961,17 @@ class HostExecutor:
         thì kéo từ cửa sổ này sang cửa sổ khác là việc hợp lệ (thả tệp sang ứng dụng khác).
         """
         win_platform = self._desktop_platform()
+        # Sàn cứng (tài liệu host-desktop-control §7): cửa sổ hệ thống, tổ hợp phím, chuỗi bí mật.
+        blocked = cua_guard.check_window(window)
+        if blocked is None and action == 'type':
+            blocked = cua_guard.check_text(args.get('text'))
+        if blocked is None and action == 'key':
+            raw_mods = args.get('modifiers') or args.get('keys') or ()
+            if isinstance(raw_mods, str):
+                raw_mods = [part for part in re.split(r'[+,]', raw_mods) if part]
+            blocked = cua_guard.check_key(args.get('key'), raw_mods, window)
+        if blocked is not None:
+            raise PlatformError(*blocked)
         if action == 'type':
             checked = self._refuse_password_focus()
             outcome = input_module.type_text(str(args.get('text') or ''), window=window,

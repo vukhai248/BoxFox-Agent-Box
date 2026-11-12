@@ -583,3 +583,27 @@ def test_typing_without_ui_automation_still_works_and_says_it_was_not_checked(tm
     _focus(monkeypatch, {'payload': {'isPassword': False}})
     payload = run(executor, 'computer_use', {'action': 'type', 'text': 'hello'})
     assert 'passwordCheck' not in payload
+
+
+# ------------------------------------------------------ sàn cứng phím / chữ (C0)
+
+def test_a_blocked_key_combo_sends_nothing(tmp_path):
+    executor, _control, fake = build(tmp_path)
+    payload = run(executor, 'computer_use', {'action': 'key', 'key': 'r', 'modifiers': 'win'})
+    assert payload['errorCode'] == 'KEY_COMBO_BLOCKED'
+    assert fake.sent_events == []
+
+
+def test_a_secret_is_never_typed(tmp_path):
+    executor, _control, fake = build(tmp_path)
+    payload = run(executor, 'computer_use', {'action': 'type', 'text': 'sk-ant-api03-' + 'x' * 40})
+    assert payload['errorCode'] == 'SECRET_TEXT_REFUSED'
+    assert fake.sent_events == []
+
+
+def test_no_input_reaches_a_uac_window(tmp_path):
+    uac = make_window(hwnd=777, title='User Account Control', process_name='consent.exe')
+    executor, _control, fake = build(tmp_path, windows=[uac])
+    payload = run(executor, 'computer_use', {'action': 'click', 'x': 10, 'y': 10, 'windowId': 777})
+    assert payload['errorCode'] == 'SYSTEM_WINDOW_REFUSED'
+    assert fake.sent_events == []
