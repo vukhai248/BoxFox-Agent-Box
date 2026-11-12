@@ -225,14 +225,24 @@ def _guard_window(window):
         raise DesktopError(*blocked)
 
 
+def suggested_scope(mode):
+    """The scope the card offers first: one ladder for every feature (permissions plan).
+
+    Full access asks nothing (hard floor only); Advance asks once per app until BoxFox closes;
+    Auto and Ask ask once per message.
+    """
+    return {'full-machine': None, 'advance': 'session'}.get(mode, 'message')
+
+
 async def _need_input(sid, window, summary, grants, turn, approve):
     app = window.get('app') or ''
-    if grants.has(app, turn):
+    mode = turn.get('_mode', 'ask')
+    if mode == 'full-machine' or grants.has(app, turn):
         return
     if approve is None:
         raise DesktopError('APPROVAL_UNAVAILABLE', 'Real keyboard/mouse needs the owner\'s approval, which is not '
                                                    'available here. Use headless actions or ask the owner.')
-    choice = await approve(sid, app, summary)
+    choice = await approve(sid, app, summary, suggested_scope(mode))
     if choice not in ('once', 'message', 'session', 'always'):
         raise DesktopError('INPUT_DENIED', f'The owner did not allow real keyboard/mouse in {app}.')
     grants.add(app, choice, turn)
@@ -314,6 +324,7 @@ def _png_size(b64):
 async def call(sid, name, arguments, *, mode='ask', turn=None, profile_dir=None, approve=None, prov=None):
     """One desktop tool call for task `sid`. Returns a result dict ({'error': ...} for the model)."""
     turn = turn if turn is not None else {}
+    turn['_mode'] = mode
     if name not in TOOL_NAMES:
         return {'error': 'Unknown desktop tool.'}
     allowed = TOOLS[TOOL_NAMES.index(name)]['inputSchema']['properties']

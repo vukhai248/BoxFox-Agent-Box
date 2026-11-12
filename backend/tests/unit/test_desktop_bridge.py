@@ -82,7 +82,7 @@ def run(name, args, *, prov, mode='auto', turn=None, approve=None, profile_dir=N
 
 
 def approver(answer, seen):
-    async def approve(sid, app, summary):
+    async def approve(sid, app, summary, suggested=None):
         seen.append((app, summary))
         return answer
     return approve
@@ -244,3 +244,23 @@ def test_cli_config_offers_desktop_tools_only_when_installed(monkeypatch):
     assert 'mcp__boxfox__desktop_act' in ' '.join(args) and env['BOXFOX_DESKTOP_TOOLS'] == '1'
     args, env = mcp_bridge.cli_config('agy', [], {}, binding)
     assert {'name': 'BOXFOX_DESKTOP_TOOLS', 'value': '1'} in json.loads(env['BOXFOX_ACP_MCP'])[0]['env']
+
+
+def test_full_access_needs_no_card_and_advance_suggests_until_quit():
+    prov = FakeProvider()
+    seen = []
+    act = {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'ctrl+s'}]}
+    assert run('desktop_act', act, prov=prov, mode='full-machine', approve=approver('message', seen))['results'][0]['ok']
+    assert not seen and ('press', 'ctrl+s', True) in prov.calls
+    # Full access still keeps the hard floor.
+    blocked = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'win+r'}]}, prov=prov,
+                  mode='full-machine')
+    assert blocked['results'][0]['code'] == 'KEY_COMBO_BLOCKED'
+    suggested = []
+
+    async def approve(sid, app, summary, scope=None):
+        suggested.append(scope)
+        return 'once'
+    run('desktop_act', act, prov=prov, mode='advance', approve=approve)
+    run('desktop_act', act, prov=prov, mode='auto', approve=approve)
+    assert suggested == ['session', 'message']

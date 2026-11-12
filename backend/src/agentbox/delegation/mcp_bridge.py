@@ -184,10 +184,12 @@ class TurnBridge:
                 return web.json_response({'code': exc.code, 'error': exc.message}, status=exc.status)
             return web.json_response({'error': 'Invalid delegation request.'}, status=400)
 
-    async def _approve_input(self, sid, app, summary):
+    async def _approve_input(self, sid, app, summary, suggested='message'):
         """Approval card for real keyboard/mouse in one app; returns the grant scope or None.
 
         Uses the harness's own decision flow (card in the app, the turn waits for the answer).
+        The scopes are the same for every feature (permissions plan); the one the mode suggests
+        comes first, so the app shows it as the main button.
         """
         runtime = getattr(self.service, 'runtime', None)
         decide = getattr(runtime, 'decision', None)
@@ -195,13 +197,14 @@ class TurnBridge:
             return None
         session = runtime.store.get(sid)
         label = app.removesuffix('.exe') if app else 'this app'
+        scopes = [{'id': 'message', 'label': 'For this message'},
+                  {'id': 'session', 'label': 'Until BoxFox closes'},
+                  {'id': 'always', 'label': f'Always for {label}'}]
+        scopes.sort(key=lambda option: option['id'] != suggested)
         outcome = await decide(session, 'request_approval', {
             'action': f'Use the real mouse and keyboard in {label}',
             'reason': f'{summary}. While it works the agent moves your cursor and types; do not type at the same time.',
-            'options': [{'id': 'approve', 'label': 'Allow once', 'kind': 'approve'},
-                        {'id': 'message', 'label': 'For this message'},
-                        {'id': 'session', 'label': 'Until BoxFox closes'},
-                        {'id': 'always', 'label': f'Always for {label}'},
+            'options': [*scopes, {'id': 'approve', 'label': 'Allow once', 'kind': 'approve'},
                         {'id': 'reject', 'label': 'Deny', 'kind': 'reject'}]})
         resume = getattr(runtime, 'resume', None)
         if callable(resume):
