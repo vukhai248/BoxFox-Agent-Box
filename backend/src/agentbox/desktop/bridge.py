@@ -16,6 +16,7 @@ Permissions (owner's decisions, CUA plan section 12):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -83,8 +84,9 @@ TOOLS = [
                                                                            'maxItems': 8}},
                      'required': ['app'], 'additionalProperties': False}},
     {'name': 'desktop_close',
-     'description': 'Close an app this agent started with desktop_launch (other apps: ask the owner).',
-     'inputSchema': {'type': 'object', 'properties': {'app': _STR}, 'required': ['app'],
+     'description': ('Close a window that desktop_launch opened (pass its window id, or the app name to close all '
+                     'windows it opened for that app). Windows the owner opened stay open: ask the owner.'),
+     'inputSchema': {'type': 'object', 'properties': {'app': _STR, 'window': _WINDOW},
                      'additionalProperties': False}},
 ]
 TOOL_NAMES = tuple(t['name'] for t in TOOLS)
@@ -102,9 +104,13 @@ _SHELLS = re.compile(r'(?:^|[\\/])(?:cmd|powershell|pwsh|wt|windowsterminal|wscr
 _VALUE_LIMIT = 400
 _TREE_LIMIT = 24000
 
-# Grants that live until BoxFox closes, and apps agents opened (for desktop_close).
+# Grants that live until BoxFox closes, and windows agents opened (for desktop_close):
+# window id -> {'app': app key of the window, 'launched': name the agent launched}.
 _UNTIL_QUIT = set()
-_OPENED = set()
+_OPENED = {}
+#: After a launch, how long to look for the new window (UWP apps start through a stub process).
+_LAUNCH_POLLS = 12
+_LAUNCH_POLL_SECONDS = 0.5
 _LOCK = threading.Lock()
 _provider_cache = {}
 
@@ -411,20 +417,41 @@ async def call(sid, name, arguments, *, mode='ask', turn=None, profile_dir=None,
             app = arguments['app']
             if _SHELLS.search(app.strip().strip('"')) and mode != 'full-machine':
                 return {'error': 'Shells and script hosts are only started in Full access mode.'}
+            before = {w.get('id') for w in await prov.windows()}
             data = await prov.launch(app, args=arguments.get('args') or ())
-            started = (data or {}).get('app') if isinstance(data, dict) else None
+            # The launched process is often a stub (calc.exe -> CalculatorApp.exe): remember the
+            # windows that appeared, so desktop_close closes exactly those and nothing the owner opened.
+            new = []
+            for attempt in range(_LAUNCH_POLLS):
+                new = [w for w in await prov.windows() if w.get('id') not in before]
+                if new:
+                    break
+                await asyncio.sleep(_LAUNCH_POLL_SECONDS)
             with _LOCK:
-                _OPENED.add(_app_key(started or app))
-            return {'ok': True, 'app': started or app, 'window': ((data or {}).get('window') or {}).get('id')
-                    if isinstance(data, dict) else None}
+                for w in new:
+                    _OPENED[w['id']] = {'app': _app_key(w.get('app')), 'launched': _app_key(app)}
+            return {'ok': True, 'windows': [{k: w.get(k) for k in ('id', 'app', 'title')} for w in new],
+                    **({} if new else {'note': 'No new window appeared (the app may reuse an open window); '
+                                               'desktop_close cannot close it.'}),
+                    **({'pid': data.get('pid')} if isinstance(data, dict) and data.get('pid') else {})}
         if name == 'desktop_close':
-            key = _app_key(arguments['app'])
-            if key not in _OPENED:
-                return {'error': 'This app was not started by an agent; ask the owner to close it.'}
-            await prov.close(arguments['app'])
-            with _LOCK:
-                _OPENED.discard(key)
-            return {'ok': True}
+            window_id, app = arguments.get('window'), _app_key(arguments.get('app'))
+            if not window_id and not app:
+                return {'error': 'Pass the window id (or app name) to close.'}
+            targets = [wid for wid, info in _OPENED.items()
+                       if wid == window_id or (not window_id and app in (info['app'], info['launched']))]
+            if not targets:
+                return {'error': 'That window was not opened by an agent; ask the owner to close it.'}
+            open_ids = {w.get('id') for w in await prov.windows()}
+            closed = []
+            for wid in targets:
+                if wid in open_ids:
+                    await prov.close_window(wid)
+                    closed.append(wid)
+                with _LOCK:
+                    _OPENED.pop(wid, None)
+            return {'ok': True, 'closed': closed,
+                    'hint': 'The app may ask to save first: check with desktop_windows.'}
     except DesktopError as error:
         return {'error': error.message[:500], 'code': error.code}
     return {'error': 'Unknown desktop tool.'}

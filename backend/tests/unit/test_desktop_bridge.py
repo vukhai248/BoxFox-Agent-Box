@@ -17,9 +17,10 @@ class FakeProvider(DesktopProvider):
         self.win = {'id': 'w-1', 'app': app, 'title': title, 'focused': True, 'minimized': False,
                     'bounds': bounds or {'x': 100, 'y': 50, 'width': 816, 'height': 608}, 'pid': 1}
         self.fail_press = False
+        self.extra = []  # windows that launch() opens
 
     async def windows(self, app=None):
-        return [dict(self.win)]
+        return [dict(self.win), *[dict(w) for w in self.extra]]
 
     async def snapshot(self, window_id, *, root=None, depth=None):
         self.calls.append(('snapshot', window_id, root))
@@ -55,10 +56,19 @@ class FakeProvider(DesktopProvider):
 
     async def launch(self, app, *, args=()):
         self.calls.append(('launch', app))
-        return {'app': 'notepad.exe', 'window': {'id': 'w-9'}}
+        # Like calc.exe: a stub process starts, the window belongs to another exe.
+        real = {'calc': 'CalculatorApp.exe'}.get(app, f'{app}.exe')
+        self.extra.append({'id': f'w-{9 + len(self.extra)}', 'app': real, 'title': app, 'focused': True,
+                           'minimized': False, 'bounds': None, 'pid': 9})
+        return {'app': f'{app}.exe', 'pid': 8}
 
     async def close(self, app):
         self.calls.append(('close', app))
+        return {}
+
+    async def close_window(self, window_id):
+        self.calls.append(('close_window', window_id))
+        self.extra = [w for w in self.extra if w['id'] != window_id]
         return {}
 
     async def clipboard_get(self):
@@ -73,7 +83,8 @@ class FakeProvider(DesktopProvider):
 @pytest.fixture(autouse=True)
 def _fresh_grants(monkeypatch):
     monkeypatch.setattr(bridge, '_UNTIL_QUIT', set())
-    monkeypatch.setattr(bridge, '_OPENED', set())
+    monkeypatch.setattr(bridge, '_OPENED', {})
+    monkeypatch.setattr(bridge, '_LAUNCH_POLL_SECONDS', 0)
 
 
 def run(name, args, *, prov, mode='auto', turn=None, approve=None, profile_dir=None):
@@ -212,8 +223,33 @@ def test_launch_and_close_rules():
     assert 'error' in run('desktop_launch', {'app': r'C:\Windows\System32\cmd.exe'}, prov=prov)
     assert run('desktop_launch', {'app': 'powershell'}, prov=prov, mode='full-machine')['ok']
     assert 'error' in run('desktop_close', {'app': 'obs64'}, prov=prov)  # not opened by an agent
-    assert run('desktop_launch', {'app': 'notepad'}, prov=prov)['ok']
-    assert run('desktop_close', {'app': 'notepad.exe'}, prov=prov)['ok']
+    opened = run('desktop_launch', {'app': 'notepad'}, prov=prov)
+    assert opened['ok'] and opened['windows'][0]['app'] == 'notepad.exe'
+    assert run('desktop_close', {'app': 'notepad.exe'}, prov=prov)['closed'] == [opened['windows'][0]['id']]
+    assert 'error' in run('desktop_close', {'app': 'notepad'}, prov=prov)  # already closed
+    assert ('close', 'notepad.exe') not in prov.calls  # never quits the whole app
+
+
+def test_close_only_the_window_the_agent_opened():
+    # The owner already has a Calculator open; the agent launches "calc" (a stub for CalculatorApp.exe).
+    prov = FakeProvider(app='CalculatorApp.exe', title='Calculator')
+    opened = run('desktop_launch', {'app': 'calc'}, prov=prov)
+    new_id = opened['windows'][0]['id']
+    assert new_id != 'w-1'
+    assert 'error' in run('desktop_close', {'window': 'w-1'}, prov=prov)  # the owner's window
+    assert run('desktop_close', {'app': 'CalculatorApp'}, prov=prov)['closed'] == [new_id]
+    assert [c for c in prov.calls if c[0] == 'close_window'] == [('close_window', new_id)]
+    assert 'error' in run('desktop_close', {}, prov=prov)
+
+
+def test_launch_that_reuses_a_window_cannot_be_closed():
+    prov = FakeProvider()
+    async def reuse(app, *, args=()):
+        return {'app': 'notepad.exe'}
+    prov.launch = reuse
+    out = run('desktop_launch', {'app': 'notepad'}, prov=prov)
+    assert out['ok'] and out['windows'] == [] and 'note' in out
+    assert 'error' in run('desktop_close', {'app': 'notepad'}, prov=prov)
 
 
 def test_unavailable_driver_and_bad_arguments():

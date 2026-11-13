@@ -85,6 +85,7 @@ class DesktopProvider:
     async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None): raise NotImplementedError
     async def launch(self, app, *, args=()): raise NotImplementedError
     async def close(self, app): raise NotImplementedError
+    async def close_window(self, window_id): raise NotImplementedError
     async def clipboard_get(self): raise NotImplementedError
     async def clipboard_set(self, text): raise NotImplementedError
 
@@ -206,7 +207,22 @@ class AgentDesktopProvider(DesktopProvider):
         return await self.run('launch', app, *extra, '--timeout', 15000, timeout=25)
 
     async def close(self, app):
+        """Every window of the app (agent-desktop `close-app`). The bridge uses close_window instead."""
         return await self.run('close-app', app)
+
+    async def close_window(self, window_id):
+        """Ask one window to close, like its X button (WM_CLOSE): other windows of the app stay open.
+
+        agent-desktop 1.2 only quits whole apps; on Windows its window ids are "w-<HWND>".
+        """
+        if os.name != 'nt' or not str(window_id).startswith('w-'):
+            raise DesktopError('CLOSE_UNSUPPORTED', 'Closing one window is only wired for Windows.')
+        import ctypes
+        hwnd = int(str(window_id)[2:])
+        user32 = ctypes.windll.user32
+        if not user32.IsWindow(hwnd) or not user32.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+            raise DesktopError('WINDOW_NOT_FOUND', f'Window {window_id} is no longer open.')
+        return {'closed': window_id}
 
     async def clipboard_get(self):
         data = await self.run('clipboard-get')
