@@ -51,3 +51,8 @@ def _no_real_desktop(monkeypatch):
     except Exception:  # pragma: no cover - package not importable in this run
         return
     monkeypatch.setattr(bridge, '_provider_cache', {'value': (None, 'not used in tests')})
+    # No real mouse/keyboard hooks in tests, and every test starts with empty plug points
+    # (create_app plugs a test runtime in; it must not leak into the next test).
+    monkeypatch.setenv('BOXFOX_HUMAN_INPUT_HOOKS', '0')
+    from agentbox import host_ports
+    host_ports.reset()

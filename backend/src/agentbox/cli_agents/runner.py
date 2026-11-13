@@ -121,21 +121,19 @@ class CliRunner:
         return extra
 
     def _mode(self, sid):
-        executor = self.runtime.executor
-        # Same policy hierarchy used by host tools and /permissions. Absence is restrictive.
-        reader = getattr(executor, 'policy_for_session', None)
-        policy = reader(sid) if callable(reader) else None
-        if policy is None:
-            reader = getattr(executor, 'permissions_policy', None)
-            policy = reader() if callable(reader) else getattr(executor, 'policy', None)
-        if policy is not None:
-            policy.reload()
-        mode = policy.mode_value() if policy is not None else 'ask'
-        mode = mode if mode in ('ask', 'auto', 'advance', 'full-machine') else 'ask'
-        ceiling = self.runtime.store.get(sid)['config'].get('delegation', {}).get('permissionMode')
-        if ceiling is not None and ceiling != 'full-machine' and mode != ceiling:
-            return 'ask'
-        return mode
+        # Through the plug point (host_ports); without one, the old runtime's policy (legacy_ports).
+        from .. import host_ports
+        if host_ports.has_mode():
+            return host_ports.mode_for(sid)
+        from ..legacy_ports import LegacyModeSource
+        return LegacyModeSource(self.runtime).mode_for(sid)
+
+    def _owner(self):
+        from .. import host_ports
+        if host_ports.has_owner():
+            return host_ports.owner()
+        from ..legacy_ports import LegacyOwnerChannel
+        return LegacyOwnerChannel(self.runtime)
 
     async def submit(self, sid, body, *, _pr_auto_fix=False):
         async with self.locks.setdefault(sid, asyncio.Lock()):
@@ -508,16 +506,12 @@ class CliRunner:
         delegation = getattr(self.runtime, 'delegation_service', None)
         if delegation is not None:
             await delegation.stop_children(sid)
-        # A desktop tool may be waiting for the owner (a card): settle it first, exactly like a
-        # native turn's stop, so no card is left hanging and the overlay ends.
-        pending_for = getattr(self.runtime, 'pending_for', None)
-        settle = getattr(self.runtime, 'settle', None)
-        if callable(pending_for) and callable(settle):
-            for record in list(pending_for(sid)):
-                try:
-                    settle(record, record['defaultChoice'], 'cancelled', 'session_cancelled', None)
-                except Exception:
-                    pass
+        # A desktop tool may be waiting for the owner (a card): settle it first, so no card is
+        # left hanging and the overlay ends.
+        try:
+            self._owner().cancel_pending(sid)
+        except Exception:
+            pass
         task = self.tasks.get(sid)
         if task is None:
             return False

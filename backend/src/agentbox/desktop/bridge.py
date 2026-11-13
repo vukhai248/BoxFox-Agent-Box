@@ -192,10 +192,14 @@ def set_human_input_probe(probe):
 
 
 def _human_mark():
-    try:
-        return _human_probe() if _human_probe is not None else None
-    except Exception:
-        return None
+    """A test probe wins; otherwise the plug point (host_ports, fed by desktop/human_input.py)."""
+    if _human_probe is not None:
+        try:
+            return _human_probe()
+        except Exception:
+            return None
+    from .. import host_ports
+    return host_ports.human_input_mark()
 
 
 def _check_owner(turn):

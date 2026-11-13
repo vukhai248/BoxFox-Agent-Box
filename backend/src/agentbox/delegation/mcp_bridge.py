@@ -184,47 +184,38 @@ class TurnBridge:
                 return web.json_response({'code': exc.code, 'error': exc.message}, status=exc.status)
             return web.json_response({'error': 'Invalid delegation request.'}, status=400)
 
+    def _owner(self):
+        """Cards go through the plug point (host_ports); without one, the old runtime (legacy_ports)."""
+        from .. import host_ports
+        if host_ports.has_owner():
+            return host_ports.owner()
+        from ..legacy_ports import LegacyOwnerChannel
+        return LegacyOwnerChannel(getattr(self.service, 'runtime', None))
+
     async def _approve_input(self, sid, app, summary, suggested='message'):
         """Approval card for real keyboard/mouse in one app; returns the grant scope or None.
 
-        Uses the harness's own decision flow (card in the app, the turn waits for the answer).
         The scopes are the same for every feature (permissions plan); the one the mode suggests
         comes first, so the app shows it as the main button.
         """
-        runtime = getattr(self.service, 'runtime', None)
-        decide = getattr(runtime, 'decision', None)
-        if decide is None:
-            return None
-        session = runtime.store.get(sid)
         label = app.removesuffix('.exe') if app else 'this app'
         scopes = [{'id': 'message', 'label': 'For this message'},
                   {'id': 'session', 'label': 'Until BoxFox closes'},
                   {'id': 'always', 'label': f'Always for {label}'}]
         scopes.sort(key=lambda option: option['id'] != suggested)
-        outcome = await decide(session, 'request_approval', {
-            'action': f'Use the real mouse and keyboard in {label}',
-            'reason': f'{summary}. While it works the agent moves your cursor and types; do not type at the same time.',
-            'options': [*scopes, {'id': 'approve', 'label': 'Allow once', 'kind': 'approve'},
-                        {'id': 'reject', 'label': 'Deny', 'kind': 'reject'}]})
-        resume = getattr(runtime, 'resume', None)
-        if callable(resume):
-            resume(sid)  # the CLI turn keeps running after the answer
+        outcome = await self._owner().approve(
+            sid, action=f'Use the real mouse and keyboard in {label}',
+            reason=f'{summary}. While it works the agent moves your cursor and types; do not type at the same time.',
+            options=[*scopes, {'id': 'approve', 'label': 'Allow once', 'kind': 'approve'},
+                     {'id': 'reject', 'label': 'Deny', 'kind': 'reject'}])
         if not isinstance(outcome, dict) or outcome.get('status') != 'approved':
             return None
         return {'approve': 'once', 'message': 'message', 'session': 'session',
                 'always': 'always'}.get(str(outcome.get('choice') or ''))
 
     async def _ask_owner(self, sid, question, options):
-        """A question card (ask_user) for a desktop tool; returns the decision outcome or None."""
-        runtime = getattr(self.service, 'runtime', None)
-        decide = getattr(runtime, 'decision', None)
-        if decide is None:
-            return None
-        outcome = await decide(runtime.store.get(sid), 'ask_user', {'question': question, 'options': options})
-        resume = getattr(runtime, 'resume', None)
-        if callable(resume):
-            resume(sid)
-        return outcome
+        """A question card for a desktop tool; returns the outcome or None."""
+        return await self._owner().ask(sid, question=question, options=options)
 
     async def close(self):
         self.bindings.clear()

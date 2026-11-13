@@ -406,6 +406,15 @@ def build_desktop_control(profile_dir, env=None):
 
 def create_app(runtime):
     hub = EventHub(runtime.store)
+    # Plug points for the new flows (host_ports): today adapters over the old runtime; a new agent
+    # runtime replaces this one call (BoxFox-App docs/PLUG-A-NEW-AGENT.md).
+    from .. import host_ports, legacy_ports
+    legacy_ports.install_legacy(runtime)
+    if os.name == 'nt' and os.environ.get('BOXFOX_HUMAN_INPUT_HOOKS', '1') != '0':
+        from ..desktop.human_input import start_watcher
+        watcher = start_watcher()
+        if watcher is not None:
+            host_ports.install(human_input=watcher.mark)
     # Desktop tools tell BoxFox-App when the agent drives the real mouse/keyboard (screen border).
     from ..desktop import bridge as desktop_bridge
     desktop_bridge.set_notifier(hub.broadcast)
@@ -890,11 +899,7 @@ def main():
         startup_mark('desktop-prepare')
         hooks_ok, hooks_code = shared_desktop.install_hooks()
         startup_mark('input-hooks')
-        if hooks_ok:
-            # The hooks bump `generation` on every input a PERSON makes (injected input is skipped):
-            # the desktop_* tools stop when the owner touches the mouse/keyboard mid-takeover.
-            from ..desktop import bridge as desktop_bridge
-            desktop_bridge.set_human_input_probe(lambda: shared_desktop.generation)
+
         system_log.write('desktop.ready', level='info' if prepared else 'warn',
                          message='điều khiển desktop đã sẵn sàng' if prepared else 'chưa sẵn sàng',
                          data={'prepared': prepared, 'prepareCode': prepare_code,
