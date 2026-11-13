@@ -38,11 +38,37 @@ READ_KINDS = {'read', 'search', 'think', 'fetch'}
 
 def capability_of(kind):
     """ACP tool kind → BoxFox capability (permission_table). Anything unknown counts as a shell command."""
+    if kind == 'fetch':
+        return 'network'
     if kind in READ_KINDS:
         return 'read'
-    if kind in EDIT_KINDS:
+    if kind in EDIT_KINDS or kind in ('delete', 'move'):
         return 'edit_project'
     return 'shell'
+
+
+def command_of(call):
+    """The shell command an ACP execute request carries (rawInput), or ''."""
+    raw = call.get('rawInput') if isinstance(call.get('rawInput'), dict) else {}
+    command = raw.get('command') or raw.get('cmd') or ''
+    if isinstance(command, list):
+        command = ' '.join(str(c) for c in command)
+    return str(command)
+
+
+def _table():
+    try:
+        from agentbox import permission_table
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from agentbox import permission_table
+    return permission_table
+
+
+def _shell_allows(command, mode):
+    """From Auto up the safe commands (tests, builds, read-only git) run; others only in Full."""
+    table = _table()
+    return table.shell_decision(command, mode) == table.ALLOW
 
 
 def _table_allows(capability, mode):
@@ -155,7 +181,11 @@ class Agent:
         own = any(name in title for name in allowed_tools)
         # One table for every BoxFox feature (permission_table). The shim cannot show a card, so
         # anything the table would ask about is refused here.
-        allow = own or _table_allows(capability_of(kind), mode)
+        capability = capability_of(kind)
+        if capability == 'shell' and kind == 'execute':
+            allow = own or _shell_allows(command_of(call), mode)
+        else:
+            allow = own or _table_allows(capability, mode)
         emit({'type': 'permission', 'title': title[:200], 'kind': kind, 'allowed': allow})
         options = [o for o in params.get('options') or [] if isinstance(o, dict)]
         wanted = ('allow_once', 'allow_always') if allow else ('reject_once', 'reject_always')

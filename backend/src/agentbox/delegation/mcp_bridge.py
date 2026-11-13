@@ -55,15 +55,17 @@ def cli_config(cli, args, env, binding, *, version=None, timeout=None):
     else:
         env.pop('BOXFOX_DESKTOP_TOOLS', None)
     if cli == 'claude':
+        from ..cli_agents.adapters import merge_list_flag
         config = {'mcpServers': {'boxfox': {'command': command, 'args': server_args}}}
         args += ['--mcp-config', json.dumps(config)]
         # Headless plan/acceptEdits modes deny MCP tools that are not allowed up front.
         # (BoxFox checks desktop permissions itself: mode, per-app grants for real input.)
-        args += ['--allowedTools', ','.join('mcp__boxfox__' + t for t in (
+        # Joined to the adapter's own lists: Claude reads one allow list and one deny list.
+        args = merge_list_flag(args, '--allowedTools', ['mcp__boxfox__' + t for t in (
             'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *BROWSER_TOOL_NAMES,
-            *desktop))]
+            *desktop)])
         # BoxFox keeps the to-do list; Claude's built-in one would be a second, hidden list.
-        args += ['--disallowedTools', 'TodoWrite']
+        args = merge_list_flag(args, '--disallowedTools', ['TodoWrite'])
         env['MCP_TOOL_TIMEOUT'] = str(timeout * 1000)
     elif cli == 'codex':
         for key, value in {'command': command, 'args': server_args,

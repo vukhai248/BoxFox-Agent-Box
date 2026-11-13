@@ -174,6 +174,39 @@ class Adapter:
         return [('usage', dict(usage))]
 
 
+#: BoxFox mode -> Claude Code permission mode (permission_table: Auto and Advance share one level;
+#: the difference is what BoxFox adds: outside folders, the network, its own tools).
+CLAUDE_LEVELS = {'ask': 'plan', 'auto': 'acceptEdits', 'advance': 'acceptEdits', 'full-machine': 'bypassPermissions'}
+
+
+def claude_tool_rules(mode, *, interactive=False, pr_mode=False):
+    """Claude's allow/deny lists for a mode: the safe commands from Auto up, no network below
+    Advance in chat turns (the terminal asks the owner instead), no push/PR in PR mode."""
+    from ..permission_table import ALLOW, SAFE_COMMANDS, decide
+    allowed, denied = [], []
+    if mode in ('auto', 'advance'):
+        allowed += [f'Bash({command}:*)' for command in SAFE_COMMANDS]
+    if not interactive and decide('network', mode) != ALLOW:
+        denied += ['WebFetch', 'WebSearch']
+    if pr_mode:
+        denied += ['Bash(git push:*)', 'Bash(gh pr:*)']
+    return ((['--allowedTools', ','.join(allowed)] if allowed else [])
+            + (['--disallowedTools', ','.join(denied)] if denied else []))
+
+
+def merge_list_flag(args, flag, values):
+    """Add `values` to a comma-separated list flag, joining an existing one (Claude reads one list)."""
+    args = list(args)
+    if not values:
+        return args
+    if flag in args:
+        index = args.index(flag) + 1
+        args[index] = ','.join([v for v in args[index].split(',') if v] + list(values))
+    else:
+        args += [flag, ','.join(values)]
+    return args
+
+
 class ClaudeAdapter(Adapter):
     def __init__(self) -> None:
         super().__init__()
@@ -237,27 +270,25 @@ class ClaudeAdapter(Adapter):
 
     def argv(self, model_id=None, resume_id=None, mode='ask', effort=None, effort_supported=False, pr_mode=False, add_dirs=()) -> list[str]:
         self._mode(mode)
-        permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
-        args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', permission]
+        args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
+                '--permission-mode', CLAUDE_LEVELS[mode]]
         if model_id:
             args += ['--model', model_id]
         if effort and effort_supported:
             args += ['--effort', effort]
         if resume_id:
             args += ['--resume', resume_id]
-        if pr_mode:
-            args += ['--disallowedTools', 'Bash(git push:*)', 'Bash(gh pr:*)']
-        else:
+        if not pr_mode:
             for d in add_dirs or ():
                 if d:
                     args += ['--add-dir', str(d)]
-        return args
+        return args + claude_tool_rules(mode, pr_mode=pr_mode)
 
     def interactive_argv(self, model_id=None, resume_id=None, mode='ask', effort=None, add_dirs=()) -> list[str]:
         """The same session in Claude Code's own terminal UI (the app's "open in terminal")."""
         self._mode(mode)
-        permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
-        args = ['--resume', resume_id, '--permission-mode', permission]
+        # In its own terminal Claude can ask the owner, so Ask asks instead of only planning.
+        args = ['--resume', resume_id, '--permission-mode', 'default' if mode == 'ask' else CLAUDE_LEVELS[mode]]
         if model_id:
             args += ['--model', model_id]
         if effort:
@@ -265,7 +296,7 @@ class ClaudeAdapter(Adapter):
         for d in add_dirs or ():
             if d:
                 args += ['--add-dir', str(d)]
-        return args
+        return args + claude_tool_rules(mode, interactive=True)
 
     def feed(self, event: dict) -> list[Event]:
         kind = event.get('type')
@@ -374,7 +405,10 @@ class CodexAdapter(Adapter):
         if mode == 'full-machine':
             args += ['--dangerously-bypass-approvals-and-sandbox']
         else:
-            args += ['--sandbox', 'workspace-write' if mode == 'auto' else 'read-only', '-c', 'approval_policy="never"']
+            # Auto and Advance share the project sandbox; Advance also gets the network.
+            args += ['--sandbox', 'read-only' if mode == 'ask' else 'workspace-write', '-c', 'approval_policy="never"']
+            if mode == 'advance':
+                args += ['-c', 'sandbox_workspace_write.network_access=true']
         if model_id:
             args += ['--model', model_id]
         if effort:
@@ -395,8 +429,10 @@ class CodexAdapter(Adapter):
             args += ['--dangerously-bypass-approvals-and-sandbox']
         else:
             # Interactive Codex may ask the owner itself; the sandbox follows BoxFox's mode.
-            # Same sandbox as chat turns for this mode (Advance stays read-only, like `exec`).
-            args += ['-c', 'sandbox_mode="%s"' % ('workspace-write' if mode == 'auto' else 'read-only')]
+            # Same sandbox as chat turns; in its own terminal Codex may ask the owner itself.
+            args += ['-c', 'sandbox_mode="%s"' % ('read-only' if mode == 'ask' else 'workspace-write')]
+            if mode == 'advance':
+                args += ['-c', 'sandbox_workspace_write.network_access=true']
         if model_id:
             args += ['-c', f'model="{model_id}"']
         if effort:
@@ -574,7 +610,9 @@ class AcpAdapter(Adapter):
     def env(self, mode: str = 'ask', *, pr_mode=False) -> dict[str, str]:
         self._check(mode)
         from ..browser_bridge import TOOL_NAMES
-        own = ['delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *TOOL_NAMES]
+        from ..desktop.bridge import TOOL_NAMES as DESKTOP_TOOL_NAMES
+        own = ['delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', *TOOL_NAMES,
+               *DESKTOP_TOOL_NAMES]
         return {'BOXFOX_ACP': json.dumps({**self._config, 'mode': mode, 'allowTools': own})}
 
     def wrap_command(self, args: list[str]) -> list[str]:

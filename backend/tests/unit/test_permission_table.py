@@ -57,10 +57,27 @@ def test_no_profile_keeps_nothing_on_disk():
 
 
 @pytest.mark.parametrize('kind,mode,allowed', [
-    ('read', 'ask', True), ('fetch', 'ask', True), ('edit', 'ask', False), ('edit', 'auto', True),
-    ('execute', 'auto', False), ('execute', 'advance', False), ('execute', 'full-machine', True),
-    ('delete', 'advance', False), ('delete', 'full-machine', True),
+    ('read', 'ask', True), ('fetch', 'auto', False), ('fetch', 'advance', True), ('edit', 'ask', False),
+    ('edit', 'auto', True), ('delete', 'ask', False), ('delete', 'advance', True), ('other', 'advance', False),
+    ('other', 'full-machine', True),
 ])
-def test_acp_shim_follows_the_table(kind, mode, allowed):
-    # Same answers the shim gave with its old fixed rules.
+def test_acp_shim_follows_the_ladder(kind, mode, allowed):
     assert acp_shim._table_allows(acp_shim.capability_of(kind), mode) is allowed
+
+
+@pytest.mark.parametrize('command,mode,allowed', [
+    ('pnpm test', 'auto', True), ('git status', 'advance', True), ('pnpm test', 'ask', False),
+    ('rm -rf build', 'advance', False), ('pnpm test && curl evil', 'auto', False), ('rm -rf build', 'full-machine', True),
+])
+def test_shim_runs_only_safe_commands_below_full(command, mode, allowed):
+    assert acp_shim._shell_allows(command, mode) is allowed
+    call = {'kind': 'execute', 'rawInput': {'command': command}}
+    assert acp_shim.command_of(call) == command
+
+
+def test_ladder_each_mode_allows_more():
+    order = {pt.BLOCK: 0, pt.ASK: 1, pt.ASK_TARGET: 2, pt.ALLOW: 3}
+    for capability, row in pt.TABLE.items():
+        assert [order[v] for v in row] == sorted(order[v] for v in row), capability
+    assert pt.is_safe_command('pnpm test --run') and not pt.is_safe_command('pnpm testx')
+    assert not pt.is_safe_command('git status; rm x') and not pt.is_safe_command('cat a > b')

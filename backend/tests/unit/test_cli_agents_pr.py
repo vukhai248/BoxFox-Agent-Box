@@ -73,7 +73,8 @@ def test_pr_cwd_commit_push_owner_untouched_and_permission_scope(pr_setup, monke
         assert Path(answer['cwd']) == wt and Path(answer['pwd']) == wt
         assert answer['gitDir'] is None
         assert answer['args'][answer['args'].index('--permission-mode') + 1] == 'plan'
-        assert 'Bash(git push:*)' in answer['args'] and 'Bash(gh pr:*)' in answer['args']
+        denied = answer['args'][answer['args'].index('--disallowedTools') + 1].split(',')
+        assert 'Bash(git push:*)' in denied and 'Bash(gh pr:*)' in denied
         assert answer['prompt'].endswith('Do not run git push or any gh pr command yourself.')
         assert (wt / 'task.txt').read_text() == prompt
         assert not (wt / 'owner.txt').exists()

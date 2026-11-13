@@ -9,8 +9,11 @@ def test_claude_pr_mode_denies_shipping_without_changing_other_permissions():
     adapter = get_adapter('claude')
     args = adapter.argv(mode='auto', pr_mode=True)
     assert 'acceptEdits' in args
-    assert args[args.index('--disallowedTools') + 1:] == ['Bash(git push:*)', 'Bash(gh pr:*)']
-    assert '--disallowedTools' not in adapter.argv(mode='auto')
+    denied = args[args.index('--disallowedTools') + 1].split(',')
+    assert 'Bash(git push:*)' in denied and 'Bash(gh pr:*)' in denied
+    # Outside PR mode only the mode's own rules remain (no network below Advance).
+    assert adapter.argv(mode='auto')[-1] == 'WebFetch,WebSearch'
+    assert '--disallowedTools' not in adapter.argv(mode='advance')
 
 
 def test_opencode_v1_pr_mode_denies_shipping_in_full_machine():
@@ -335,7 +338,8 @@ def test_adapters_add_dir_argv_and_pr_mode_skip():
     dirs = ['D:\\work\\extra-1', 'D:\\work\\extra-2']
 
     claude_argv = get_adapter('claude').argv(model_id='sonnet', resume_id='r1', add_dirs=dirs)
-    assert claude_argv[-4:] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
+    at = claude_argv.index('--add-dir')
+    assert claude_argv[at:at + 4] == ['--add-dir', 'D:\\work\\extra-1', '--add-dir', 'D:\\work\\extra-2']
     assert '--add-dir' not in get_adapter('claude').argv(pr_mode=True, add_dirs=dirs)
 
     codex_argv = get_adapter('codex').argv(model_id='gpt-5.4', resume_id='t1', add_dirs=dirs)

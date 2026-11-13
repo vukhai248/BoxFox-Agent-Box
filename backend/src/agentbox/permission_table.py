@@ -25,12 +25,22 @@ ASK = 'ask'
 ASK_TARGET = 'ask_target'
 BLOCK = 'block'
 
-#: Section 2.2 of the plan. Columns follow MODES.
+#: Section 2.2 of the plan, as the owner approved it on 2026-11-13: a straight ladder, each mode
+#: allows more than the one before.
+#:   Ask      — look only;
+#:   Auto     — work inside the project (edit files, run the safe commands below);
+#:   Advance  — Auto plus folders outside the project (asked once each), the network, page scripts,
+#:              real mouse/keyboard asked once per app;
+#:   Full     — nothing is asked (the hard floor in sandbox/cua_guard.py still applies).
+#: CLIs have 3–4 levels of their own: two BoxFox modes may share one CLI level, and BoxFox's own
+#: controls (this table, allow/deny lists it passes to the CLI, its own tools) make the difference.
+#: Columns follow MODES.
 TABLE = {
     'read':             (ALLOW, ALLOW, ALLOW, ALLOW),
     'edit_project':     (ASK, ALLOW, ALLOW, ALLOW),
     'edit_outside':     (ASK, ASK, ASK_TARGET, ALLOW),
-    'shell':            (ASK, ASK, ASK_TARGET, ALLOW),
+    'shell_safe':       (ASK, ALLOW, ALLOW, ALLOW),
+    'shell':            (ASK, ASK, ASK, ALLOW),
     'network':          (ASK, ASK, ALLOW, ALLOW),
     'browser_act':      (ASK, ALLOW, ALLOW, ALLOW),
     'browser_script':   (BLOCK, BLOCK, ALLOW, ALLOW),
@@ -39,6 +49,36 @@ TABLE = {
     'desktop_shell':    (BLOCK, BLOCK, BLOCK, ALLOW),
     'clipboard':        (ASK, ALLOW, ALLOW, ALLOW),
 }
+
+#: Commands any mode from Auto up may run without asking: they test, build, lint or only read.
+#: Matched as a whole leading word sequence; anything chained or redirected is not "safe".
+SAFE_COMMANDS = (
+    'git status', 'git diff', 'git log', 'git show', 'git branch', 'git rev-parse',
+    'ls', 'dir', 'pwd', 'cat', 'type', 'echo', 'which', 'where', 'head', 'tail', 'wc',
+    'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npm run typecheck',
+    'pnpm test', 'pnpm lint', 'pnpm build', 'pnpm typecheck', 'pnpm run test', 'pnpm run lint',
+    'pnpm run build', 'pnpm run typecheck', 'yarn test', 'yarn lint', 'yarn build',
+    'npx vitest', 'npx tsc', 'npx eslint', 'python -m pytest', 'pytest', 'python -m unittest',
+    'cargo test', 'cargo build', 'cargo check', 'go test', 'go build', 'go vet', 'dotnet build', 'dotnet test',
+)
+_CHAINING = (';', '&&', '||', '|', '>', '<', '`', '$(', '\n', '\r')
+
+
+def is_safe_command(command):
+    """True for a single command from SAFE_COMMANDS (with its own arguments), nothing chained."""
+    text = ' '.join(str(command or '').split())
+    if not text or any(mark in str(command) for mark in _CHAINING):
+        return False
+    lowered = text.lower()
+    return any(lowered == safe or lowered.startswith(safe + ' ') for safe in SAFE_COMMANDS)
+
+
+def shell_decision(command, mode):
+    """allow / ask / block for one shell command in a mode."""
+    if is_safe_command(command) and decide('shell_safe', mode) == ALLOW:
+        return ALLOW
+    return decide('shell', mode)
+
 
 #: Scopes a card offers, in order; the mode's suggestion moves to the front.
 SCOPES = ('message', 'session', 'always')
