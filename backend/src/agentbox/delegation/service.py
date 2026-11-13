@@ -468,6 +468,21 @@ class DelegationService:
         if monitor:
             await asyncio.shield(monitor)
 
+    async def stop_child(self, parent_sid, child_id):
+        try:
+            child = self.child_status(parent_sid, child_id)
+        except DelegateError as exc:
+            if exc.status == 404:
+                raise KeyError(child_id) from None
+            raise
+        if child.get('source') == 'cli-internal':
+            raise DelegateError('CHILD_STOP_UNSUPPORTED',
+                                'Stop the whole reply: this helper runs inside the CLI process.', 409)
+        if child['status'] not in ('started', 'running', 'awaiting_decision', 'idle'):
+            return child['status']
+        await self._stop(child_id)
+        return self.child_status(parent_sid, child_id)['status']
+
     async def stop_children(self, parent_sid):
         self.stopping.add(parent_sid)
         try:

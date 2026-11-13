@@ -1,4 +1,4 @@
-﻿"""Read-only subtree and transcript routes under the existing API auth boundary."""
+﻿"""Subtree, transcript and helper stop routes under the existing API auth boundary."""
 from aiohttp import web
 
 from ..delegation.service import DelegateError, service_for
@@ -25,5 +25,15 @@ def register(app, runtime):
         except DelegateError as exc:
             return error(exc.code, exc.message, exc.status)
 
+    async def stop_child(request):
+        try:
+            status = await service_for(runtime).stop_child(request.match_info['sid'], request.match_info['id'])
+            return web.json_response({'status': status})
+        except KeyError:
+            return error('CHILD_NOT_FOUND', 'Child is outside this session subtree.', 404)
+        except DelegateError as exc:
+            return error(exc.code, exc.message, exc.status)
+
+    app.router.add_post('/api/agent/sessions/{sid}/children/{id}/stop', stop_child)
     app.router.add_get('/api/agent/sessions/{sid}/children', children)
     app.router.add_get('/api/agent/sessions/{sid}/children/{id}/events', events)

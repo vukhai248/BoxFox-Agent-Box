@@ -585,6 +585,7 @@ class AcpAdapter(Adapter):
         # Text after a tool call is a new part of the reply.
         self._segment = 0
         self._inputs: dict[str, Any] = {}
+        self._edit_metadata: dict[str, dict[str, Any]] = {}
         # OpenCode 2 cannot be held to a narrower mode: its own config allows tools without asking.
         self._full_only = cli == 'opencode'
 
@@ -661,8 +662,25 @@ class AcpAdapter(Adapter):
             result: Any = update.get('rawOutput') if 'rawOutput' in update else _acp_text(update.get('content')) or None
             if status == 'failed' and result is None:
                 result = {'error': 'failed'}
+            # ACP titles are human descriptions; retain edit kind and paths for the app's Output view.
+            content = update.get('content')
+            diffs = [c for c in content if isinstance(c, dict) and c.get('type') == 'diff'] if isinstance(content, list) else []
+            if update.get('kind') == 'edit' or diffs or tool_id in self._edit_metadata:
+                metadata = self._edit_metadata.setdefault(tool_id, {'kind': 'edit', 'locations': [], 'content': []})
+                if isinstance(update.get('locations'), list):
+                    metadata['locations'] = update['locations']
+                if diffs:
+                    metadata['content'] = diffs
+                raw_input = self._inputs.get(tool_id, {})
+                args = {**(raw_input if isinstance(raw_input, dict) else {'value': raw_input}), **metadata}
+                if ended:
+                    result = {**(result if isinstance(result, dict) else {'output': result}), **metadata}
+                    if status == 'failed':
+                        result['is_error'] = True
+            else:
+                args = self._inputs.get(tool_id, {})
             fresh = tool_id not in self._tools
-            events = self._tool(tool_id, name, self._inputs.get(tool_id, {}), result, ended=ended)
+            events = self._tool(tool_id, name, args, result, ended=ended)
             if fresh:
                 self._segment += 1
             return events
