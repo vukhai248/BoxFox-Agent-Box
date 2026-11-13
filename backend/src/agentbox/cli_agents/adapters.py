@@ -260,6 +260,8 @@ class ClaudeAdapter(Adapter):
         args = ['--resume', resume_id, '--permission-mode', permission]
         if model_id:
             args += ['--model', model_id]
+        if effort:
+            args += ['--effort', effort]
         for d in add_dirs or ():
             if d:
                 args += ['--add-dir', str(d)]
@@ -393,7 +395,8 @@ class CodexAdapter(Adapter):
             args += ['--dangerously-bypass-approvals-and-sandbox']
         else:
             # Interactive Codex may ask the owner itself; the sandbox follows BoxFox's mode.
-            args += ['-c', 'sandbox_mode="%s"' % ('workspace-write' if mode in ('auto', 'advance') else 'read-only')]
+            # Same sandbox as chat turns for this mode (Advance stays read-only, like `exec`).
+            args += ['-c', 'sandbox_mode="%s"' % ('workspace-write' if mode == 'auto' else 'read-only')]
         if model_id:
             args += ['-c', f'model="{model_id}"']
         if effort:

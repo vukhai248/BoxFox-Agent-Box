@@ -3,6 +3,7 @@ execution policy and usage allocation.
 
 Moved verbatim out of `server.create_app`; `server.py` still owns the route table.
 """
+import json
 import uuid
 from types import SimpleNamespace
 
@@ -168,7 +169,10 @@ def build(ctx):
             if request.method == 'DELETE':
                 await runner.close_terminal(sid)
                 return web.json_response({'open': False})
-            return web.json_response(await runner.open_terminal(sid))
+            raw = await request.read() if request.can_read_body else b''
+            body = json.loads(raw) if raw.strip() else {}
+            route = body.get('route') if isinstance(body, dict) else None
+            return web.json_response(await runner.open_terminal(sid, route))
         except CliAgentError as exc:
             return error(exc.code, exc.message, exc.status)
 

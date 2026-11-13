@@ -94,8 +94,8 @@ def test_terminal_waits_for_a_running_reply(tmp_path):
 
 def test_interactive_commands():
     claude = get_adapter('claude')
-    assert claude.interactive_argv(model_id='m', resume_id='r', mode='full-machine', add_dirs=['D:/x']) == [
-        '--resume', 'r', '--permission-mode', 'bypassPermissions', '--model', 'm', '--add-dir', 'D:/x']
+    assert claude.interactive_argv(model_id='m', resume_id='r', mode='full-machine', effort='low', add_dirs=['D:/x']) == [
+        '--resume', 'r', '--permission-mode', 'bypassPermissions', '--model', 'm', '--effort', 'low', '--add-dir', 'D:/x']
     codex = get_adapter('codex')
     assert codex.interactive_argv(model_id='gpt', resume_id='r', mode='auto', effort='high') == [
         'resume', '-c', 'sandbox_mode="workspace-write"', '-c', 'model="gpt"', '-c', 'model_reasoning_effort="high"', 'r']
@@ -115,6 +115,25 @@ def test_a_stale_terminal_flag_after_a_restart_does_not_block_the_chat(tmp_path)
             await runner.submit(sid, {'prompt': 'still here', 'route': {'cli': 'claude'}})
             await runtime.tasks[sid]
             assert runtime.store.get(sid)['config']['cliTerminal'] == {'open': False}
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+
+def test_terminal_opens_with_the_model_picked_in_the_chat(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, CLAUDE_TURN)
+        try:
+            await runner.submit(sid, {'prompt': 'hi', 'route': {'cli': 'claude', 'modelId': 'old-model'}})
+            await runtime.tasks[sid]
+            launch = await runner.open_terminal(sid, {'cli': 'claude', 'modelId': 'new-model'})
+            assert launch['args'][launch['args'].index('--model') + 1] == 'new-model'
+            assert runtime.store.get(sid)['config']['route'] == {'cli': 'claude', 'modelId': 'new-model'}
+            await runner.close_terminal(sid)
+            with pytest.raises(CliAgentError) as caught:
+                await runner.open_terminal(sid, {'cli': 'codex'})
+            assert caught.value.code == 'CLI_LOCKED'
         finally:
             await runner.close()
             runtime.store.close()

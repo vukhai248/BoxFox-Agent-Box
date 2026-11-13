@@ -555,7 +555,7 @@ class CliRunner:
         await asyncio.gather(task, return_exceptions=True)
         return True
 
-    async def open_terminal(self, sid):
+    async def open_terminal(self, sid, route=None):
         """Launch details to continue this task's CLI session interactively (the app's terminal).
 
         Same session, mode and BoxFox tools as chat turns; the MCP access lives until close_terminal.
@@ -584,11 +584,21 @@ class CliRunner:
                                                             'terminal yet.', 409)
         cwd = self._binding(sid, config)
         mode = self._mode(sid)
-        route = config.get('route') or {}
+        if route is not None:
+            # The model/effort picked in the chat right now (it may differ from the last turn's).
+            route = validate_route(route)
+            if route['cli'] != locked:
+                raise lock_error(locked)
+        else:
+            route = config.get('route') or {}
         pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
+        effort = route.get('effort')
+        if effort and locked == 'claude' and hasattr(scanner, 'models'):
+            # Only Claude Code versions that list efforts take --effort (same check as chat turns).
+            effort = effort if (await scanner.models('claude')).get('efforts') else None
         try:
             args = command + adapter.interactive_argv(
-                model_id=route.get('modelId'), resume_id=resume, mode=mode, effort=route.get('effort'),
+                model_id=route.get('modelId'), resume_id=resume, mode=mode, effort=effort,
                 add_dirs=[] if pr_mode else self._extra_dirs(sid, config, cwd))
         except ValueError:
             raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission '
@@ -603,6 +613,8 @@ class CliRunner:
             args, env = cli_config(locked, args, env, binding, version=version, timeout=self.timeout)
             self.terminals[sid] = (bridge, binding)
         config = self.runtime.store.get(sid)['config']
+        if route.get('cli') == locked:
+            config['route'] = route  # chat turns after the terminal keep this model
         config['cliTerminal'] = {'open': True, 'cli': locked, 'since': time.time()}
         self.runtime.store.update_config(sid, config)
         self.runtime.store.emit(sid, 'cli_terminal', {'open': True, 'cli': locked})
