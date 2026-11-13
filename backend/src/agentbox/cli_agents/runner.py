@@ -37,6 +37,28 @@ def cli_route(body, config):
     return None
 
 
+def locked_cli(config):
+    """The CLI a task is locked to (its main agent keeps its own session and memory), or None.
+
+    Once a CLI holds a session for the task, later turns stay on that CLI: another model or
+    effort of the same CLI is fine, another CLI (or the native agent) needs a new task.
+    """
+    sessions = ((config or {}).get('cliAgentState') or {}).get('sessions') or {}
+    if not sessions:
+        return None
+    current = ((config or {}).get('route') or {}).get('cli')
+    return current if current in sessions else next(iter(sessions))
+
+
+CLI_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'Antigravity'}
+
+
+def lock_error(locked):
+    name = CLI_NAMES.get(locked, locked)
+    return CliAgentError('CLI_LOCKED', f'This task runs on {name}, which keeps its own memory of it. Choose another '
+                                       f'{name} model here, or start a new task to use another agent.', 409)
+
+
 def validate_route(route):
     if not isinstance(route, dict) or set(route) - {'cli', 'modelId', 'effort'}:
         raise CliAgentError('CLI_AGENT_ROUTE_INVALID', 'CLI routes accept cli and optional modelId and effort only.')
@@ -63,6 +85,8 @@ class CliRunner:
         self.timeout, self.output_limit, self.line_limit = timeout, output_limit, line_limit
         self.tasks, self.processes, self.locks = {}, {}, {}
         self.shipping = set()
+        # Tasks open in the app's terminal: sid -> (MCP bridge, binding) living until it closes.
+        self.terminals = {}
 
     def _scanner(self):
         if self.scanner is not None:
@@ -161,6 +185,17 @@ class CliRunner:
                 if prior != digest:
                     raise CliAgentError('INVOCATION_CONFLICT', 'invocationId already belongs to another turn.', 409)
                 return {'sessionId': sid, 'status': session['status'], 'duplicate': True}
+            locked = locked_cli(session['config'])
+            if locked and route['cli'] != locked:
+                raise lock_error(locked)
+            if (session['config'].get('cliTerminal') or {}).get('open'):
+                if sid in self.terminals:
+                    raise CliAgentError('SESSION_IN_TERMINAL', 'This task is open in the terminal: press Chat there '
+                                                               'first (if the terminal is gone, press Terminal, then '
+                                                               'Chat).', 409)
+                # The harness restarted since: no terminal holds this session any more.
+                await self.close_terminal(sid, quiet=True)
+                session = self.runtime.store.get(sid)
             if session['status'] in ('running', 'awaiting_decision') or sid in self.runtime.tasks:
                 task = self.runtime.tasks.get(sid)
                 if task is None or not task.done():
@@ -520,6 +555,83 @@ class CliRunner:
         await asyncio.gather(task, return_exceptions=True)
         return True
 
+    async def open_terminal(self, sid):
+        """Launch details to continue this task's CLI session interactively (the app's terminal).
+
+        Same session, mode and BoxFox tools as chat turns; the MCP access lives until close_terminal.
+        Refused while a turn runs (the chat must finish first: two writers would corrupt the session).
+        """
+        session = self.runtime.store.get(sid)
+        config = session['config']
+        locked = locked_cli(config)
+        state = config.get('cliAgentState') or {}
+        resume = (state.get('sessions') or {}).get(locked) if locked else None
+        if not locked or not resume:
+            raise CliAgentError('CLI_TERMINAL_NO_SESSION', 'Send a first message with a CLI agent; then this task '
+                                                           'can open in the terminal.', 409)
+        if session['status'] in ('running', 'awaiting_decision') or sid in self.tasks:
+            raise CliAgentError('SESSION_BUSY', 'Wait until the reply finishes, then open the terminal.', 409)
+        scanner = self._scanner()
+        try:
+            command = await scanner.command(locked)
+        except ValueError:
+            raise CliAgentError('CLI_AGENT_UNAVAILABLE', 'CLI is unavailable; scan installed CLI agents again.', 409) from None
+        snapshot = await scanner.scan() if hasattr(scanner, 'scan') else {'agents': []}
+        version = next((a['version'] for a in snapshot['agents'] if a['id'] == locked), None)
+        adapter = get_adapter(locked, version=version)
+        if not hasattr(adapter, 'interactive_argv'):
+            raise CliAgentError('CLI_TERMINAL_UNSUPPORTED', f'{CLI_NAMES.get(locked, locked)} cannot open in the '
+                                                            'terminal yet.', 409)
+        cwd = self._binding(sid, config)
+        mode = self._mode(sid)
+        route = config.get('route') or {}
+        pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
+        try:
+            args = command + adapter.interactive_argv(
+                model_id=route.get('modelId'), resume_id=resume, mode=mode, effort=route.get('effort'),
+                add_dirs=[] if pr_mode else self._extra_dirs(sid, config, cwd))
+        except ValueError:
+            raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission '
+                                                                    'mode.', 409) from None
+        env = dict(adapter.env(mode, pr_mode=pr_mode))
+        await self.close_terminal(sid, quiet=True)
+        from ..delegation.mcp_bridge import TurnBridge, cli_config, supports_mcp
+        if supports_mcp(locked, version):
+            from ..delegation.service import service_for
+            bridge = TurnBridge(service_for(self.runtime))
+            binding = await bridge.bind(sid, mode=mode, workspace=cwd)
+            args, env = cli_config(locked, args, env, binding, version=version, timeout=self.timeout)
+            self.terminals[sid] = (bridge, binding)
+        config = self.runtime.store.get(sid)['config']
+        config['cliTerminal'] = {'open': True, 'cli': locked, 'since': time.time()}
+        self.runtime.store.update_config(sid, config)
+        self.runtime.store.emit(sid, 'cli_terminal', {'open': True, 'cli': locked})
+        # Only the variables BoxFox adds: the app merges them over its own environment.
+        extra = {k: v for k, v in env.items() if os.environ.get(k) != v}
+        return {'cli': locked, 'file': args[0], 'args': args[1:], 'env': extra, 'cwd': cwd, 'mode': mode}
+
+    async def close_terminal(self, sid, *, quiet=False):
+        """The terminal closed: drop its MCP access; later chat turns continue the same session."""
+        held = self.terminals.pop(sid, None)
+        if held:
+            bridge, binding = held
+            try:
+                await bridge.revoke(binding)
+                await bridge.close()
+            except Exception:
+                pass
+        try:
+            config = self.runtime.store.get(sid)['config']
+        except KeyError:
+            return
+        if (config.get('cliTerminal') or {}).get('open'):
+            config['cliTerminal'] = {'open': False}
+            self.runtime.store.update_config(sid, config)
+            if not quiet:
+                self.runtime.store.emit(sid, 'cli_terminal', {'open': False})
+
     async def close(self):
+        for sid in list(self.terminals):
+            await self.close_terminal(sid, quiet=True)
         for sid in list(self.tasks):
             await self.stop(sid)

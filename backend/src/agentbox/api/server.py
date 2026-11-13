@@ -787,6 +787,8 @@ def create_app(runtime):
     app.router.add_delete('/api/agent/sessions/{sid}', session_routes.delete_session)
     app.router.add_post('/api/agent/sessions/{sid}/turns', session_routes.turn)
     app.router.add_post('/api/agent/sessions/{sid}/stop', session_routes.stop)
+    app.router.add_post('/api/agent/sessions/{sid}/cli-terminal', session_routes.cli_terminal)
+    app.router.add_delete('/api/agent/sessions/{sid}/cli-terminal', session_routes.cli_terminal)
     app.router.add_post('/api/agent/sessions/{sid}/decisions', decision_routes.decision)
     app.router.add_get('/api/agent/sessions/{sid}/decisions', decision_routes.session_decisions)
     app.router.add_put('/api/agent/sessions/{sid}/longtask', session_routes.session_longtask)

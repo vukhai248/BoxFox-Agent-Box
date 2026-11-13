@@ -253,6 +253,18 @@ class ClaudeAdapter(Adapter):
                     args += ['--add-dir', str(d)]
         return args
 
+    def interactive_argv(self, model_id=None, resume_id=None, mode='ask', effort=None, add_dirs=()) -> list[str]:
+        """The same session in Claude Code's own terminal UI (the app's "open in terminal")."""
+        self._mode(mode)
+        permission = {'ask': 'plan', 'advance': 'plan', 'auto': 'acceptEdits', 'full-machine': 'bypassPermissions'}[mode]
+        args = ['--resume', resume_id, '--permission-mode', permission]
+        if model_id:
+            args += ['--model', model_id]
+        for d in add_dirs or ():
+            if d:
+                args += ['--add-dir', str(d)]
+        return args
+
     def feed(self, event: dict) -> list[Event]:
         kind = event.get('type')
         if event.get('parent_tool_use_id'):
@@ -372,6 +384,21 @@ class CodexAdapter(Adapter):
         if resume_id:
             args += ['resume', resume_id]
         return args + ['-']
+
+    def interactive_argv(self, model_id=None, resume_id=None, mode='ask', effort=None, add_dirs=()) -> list[str]:
+        """The same session in Codex's own terminal UI (the app's "open in terminal")."""
+        self._mode(mode)
+        args = ['resume']
+        if mode == 'full-machine':
+            args += ['--dangerously-bypass-approvals-and-sandbox']
+        else:
+            # Interactive Codex may ask the owner itself; the sandbox follows BoxFox's mode.
+            args += ['-c', 'sandbox_mode="%s"' % ('workspace-write' if mode in ('auto', 'advance') else 'read-only')]
+        if model_id:
+            args += ['-c', f'model="{model_id}"']
+        if effort:
+            args += ['-c', f'model_reasoning_effort="{effort}"']
+        return args + [resume_id]
 
     def feed(self, event: dict) -> list[Event]:
         kind = event.get('type')

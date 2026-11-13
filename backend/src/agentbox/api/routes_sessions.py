@@ -139,6 +139,12 @@ def build(ctx):
         if cli_route(body, current['config']) is not None:
             result = await runner_for(runtime).submit(sid, body)
             return web.json_response(result, status=202 if result['status'] == 'running' else 200)
+        from ..cli_agents.runner import lock_error, locked_cli
+        locked = locked_cli(current['config'])
+        if locked:
+            # The task's main agent is a CLI: the native agent cannot take over its memory.
+            error = lock_error(locked)
+            raise ApiError(error.code, error.message, 409)
         # A Docker session starts the Box when it is down (old UI and new app alike); when Docker is
         # missing or not running the turn is refused with a clear BOX_UNAVAILABLE.
         if app_surface.binding_of(runtime, sid, current.get('config')).get('mode') == 'docker':
@@ -149,6 +155,22 @@ def build(ctx):
                                       body.get('invocationId'), images=body.get('images'),
                                       attachments=body.get('attachments'))
         return web.json_response(result, status=202 if result['status'] in ('running', 'steered') else 200)
+
+    async def cli_terminal(request):
+        """POST: launch details to continue the task's CLI session in the app's terminal.
+        DELETE: the terminal closed (chat turns continue the same session)."""
+        from .app_surface import error
+        from ..cli_agents.runner import CliAgentError
+        sid = request.match_info['sid']
+        known_session(sid)
+        runner = runner_for(runtime)
+        try:
+            if request.method == 'DELETE':
+                await runner.close_terminal(sid)
+                return web.json_response({'open': False})
+            return web.json_response(await runner.open_terminal(sid))
+        except CliAgentError as exc:
+            return error(exc.code, exc.message, exc.status)
 
     async def stop(request):
         sid = request.match_info['sid']
@@ -372,6 +394,7 @@ def build(ctx):
         session=session,
         turn=turn,
         stop=stop,
+        cli_terminal=cli_terminal,
         session_deletion_preview=session_deletion_preview,
         session_deletion_confirm=session_deletion_confirm,
         session_longtask=session_longtask,
