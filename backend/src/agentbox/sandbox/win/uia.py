@@ -1,5 +1,10 @@
 """UI Automation qua comtypes (H5, kế hoạch §4.3 bậc 1 và §4.5).
 
+⚠ GHI CHÚ (chủ, 2026-11-13): luồng CUA CŨ, chỉ runtime cũ (`agent_core`) dùng. CLI agent dùng luồng mới
+`agentbox/desktop/` (agent-desktop). Module này tạm GIỮ, chưa xoá, chưa nâng cấp; cần `comtypes` (máy
+chủ nhân chưa cài). Kiểm lại khi thiết kế lại agent native — xem BoxFox-App
+`docs/plans/2026-11-12-PLAN-CUA.md`, mục C2.
+
 Module này **import được trên Linux**: ``comtypes`` chỉ được nạp bên trong
 :meth:`ComUiaAccessor.initialize`. Test trên Linux tiêm một accessor giả bằng
 :func:`set_accessor` (hoặc để nền tảng giả cung cấp ``uia_accessor()``).

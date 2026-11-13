@@ -80,6 +80,7 @@ class DesktopProvider:
     async def snapshot(self, window_id, *, root=None, depth=None): raise NotImplementedError
     async def find(self, window_id, *, role=None, name=None, text=None): raise NotImplementedError
     async def act(self, verb, ref, *args, headed=False): raise NotImplementedError
+    async def bounds(self, ref): raise NotImplementedError
     async def press(self, keys, *, app=None, window_id=None, headed=False): raise NotImplementedError
     async def screenshot(self, window_id): raise NotImplementedError
     async def gui(self, verb, *, x=None, y=None, to_x=None, to_y=None, button=None): raise NotImplementedError
@@ -160,7 +161,29 @@ class AgentDesktopProvider(DesktopProvider):
     async def act(self, verb, ref, *args, headed=False):
         return await self.run(verb, ref, *args, headed=headed)
 
+    async def bounds(self, ref):
+        """Screen rectangle {x, y, width, height} of an element (physical pixels), or None."""
+        data = await self.run('get', ref, '--property', 'bounds')
+        for value in (data, *(data.values() if isinstance(data, dict) else ())):
+            if isinstance(value, dict) and {'x', 'y', 'width', 'height'} <= set(value):
+                return value
+        return None
+
+    async def _focus_exactly(self, window_id):
+        """Bring the window to the front and confirm it is the only focused one, or raise."""
+        await self.run('focus-window', '--window-id', window_id, headed=True)
+        focused = [w for w in await self.windows() if w.get('focused')]
+        if [w.get('id') for w in focused] != [window_id]:
+            raise DesktopError('FOCUS_NOT_CONFIRMED', 'Could not bring the window to the front safely; '
+                                                      'no keys were sent.')
+
     async def press(self, keys, *, app=None, window_id=None, headed=False):
+        if headed and window_id and len(keys or '') == 1 and not keys.isalnum() and not keys.isspace():
+            # agent-desktop 1.2 has no names for symbol keys ("+", "=", "%"…): send the character
+            # itself (SendInput, Unicode) into the confirmed foreground window.
+            await self._focus_exactly(window_id)
+            _send_unicode_char(keys)
+            return {'disposition': {'delivery': 'delivered_unverified'}}
         target = ['--window-id', window_id] if window_id else ['--app', app]
         try:
             return await self.run('press', keys, *target, headed=headed)
@@ -171,11 +194,7 @@ class AgentDesktopProvider(DesktopProvider):
             # into the wrong app.
             if not (headed and window_id and error.code in ('APP_NOT_FOUND', 'WINDOW_NOT_FOUND')):
                 raise
-            await self.run('focus-window', '--window-id', window_id, headed=True)
-            focused = [w for w in await self.windows() if w.get('focused')]
-            if [w.get('id') for w in focused] != [window_id]:
-                raise DesktopError('FOCUS_NOT_CONFIRMED', 'Could not bring the window to the front safely; '
-                                                          'no keys were sent.')
+            await self._focus_exactly(window_id)
             return await self.run('press', keys, headed=True)
 
     async def screenshot(self, window_id):
@@ -230,6 +249,33 @@ class AgentDesktopProvider(DesktopProvider):
 
     async def clipboard_set(self, text):
         return await self.run('clipboard-set', text)
+
+
+def _send_unicode_char(char):
+    """One character as a Unicode key press (down + up) to the foreground window (Windows only)."""
+    if os.name != 'nt':
+        raise DesktopError('KEY_UNSUPPORTED', f'Cannot send "{char}" on this system.')
+    import ctypes
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [('wVk', wintypes.WORD), ('wScan', wintypes.WORD), ('dwFlags', wintypes.DWORD),
+                    ('time', wintypes.DWORD), ('dwExtraInfo', ctypes.c_size_t)]
+
+    class _UNION(ctypes.Union):
+        # Sized for the largest member (MOUSEINPUT) so SendInput accepts the struct size.
+        _fields_ = [('ki', KEYBDINPUT), ('_pad', ctypes.c_byte * 32)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [('type', wintypes.DWORD), ('u', _UNION)]
+
+    KEYEVENTF_UNICODE, KEYEVENTF_KEYUP, INPUT_KEYBOARD = 0x0004, 0x0002, 1
+    events = (INPUT * 2)()
+    for i, flags in enumerate((KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)):
+        events[i].type = INPUT_KEYBOARD
+        events[i].u.ki = KEYBDINPUT(0, ord(char), flags, 0, 0)
+    if ctypes.windll.user32.SendInput(2, events, ctypes.sizeof(INPUT)) != 2:
+        raise DesktopError('KEY_NOT_SENT', f'Windows refused the "{char}" key press.')
 
 
 def default_provider():

@@ -245,3 +245,21 @@ def test_opencode_2_outside_full_access_says_what_to_do(tmp_path):
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+def test_stop_settles_a_card_a_desktop_tool_left_open(tmp_path):
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, 'import time; time.sleep(20)')
+        record = {'decisionId': 'd1', 'defaultChoice': 'reject'}
+        settled = []
+        runtime.pending_for = lambda s: [record] if s == sid and not settled else []
+        runtime.settle = lambda rec, choice, status, reason, note: settled.append((rec['decisionId'], choice, status))
+        try:
+            await runner.submit(sid, {'prompt': 'hello', 'route': {'cli': 'claude'}})
+            assert await runner.stop(sid)
+            assert settled == [('d1', 'reject', 'cancelled')]
+            assert runtime.store.get(sid)['status'] == 'stopped'
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())

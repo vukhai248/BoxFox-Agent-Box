@@ -406,6 +406,9 @@ def build_desktop_control(profile_dir, env=None):
 
 def create_app(runtime):
     hub = EventHub(runtime.store)
+    # Desktop tools tell BoxFox-App when the agent drives the real mouse/keyboard (screen border).
+    from ..desktop import bridge as desktop_bridge
+    desktop_bridge.set_notifier(hub.broadcast)
 
     @web.middleware
     async def boundary(request, handler):

@@ -36,6 +36,9 @@ class FakeProvider(DesktopProvider):
         self.calls.append(('act', verb, ref, args, headed))
         return {'disposition': {'delivery': 'delivered_verified'}}
 
+    async def bounds(self, ref):
+        return {'x': 200, 'y': 100, 'width': 40, 'height': 20}
+
     async def press(self, keys, *, app=None, window_id=None, headed=False):
         self.calls.append(('press', keys, headed))
         if self.fail_press:
@@ -56,6 +59,7 @@ class FakeProvider(DesktopProvider):
 
     async def launch(self, app, *, args=()):
         self.calls.append(('launch', app))
+        self.launch_args = list(args)
         # Like calc.exe: a stub process starts, the window belongs to another exe.
         real = {'calc': 'CalculatorApp.exe'}.get(app, f'{app}.exe')
         self.extra.append({'id': f'w-{9 + len(self.extra)}', 'app': real, 'title': app, 'focused': True,
@@ -85,11 +89,19 @@ def _fresh_grants(monkeypatch):
     monkeypatch.setattr(bridge, '_UNTIL_QUIT', set())
     monkeypatch.setattr(bridge, '_OPENED', {})
     monkeypatch.setattr(bridge, '_LAUNCH_POLL_SECONDS', 0)
+    monkeypatch.setattr(bridge, '_notify', None)
 
 
-def run(name, args, *, prov, mode='auto', turn=None, approve=None, profile_dir=None):
+def run(name, args, *, prov, mode='auto', turn=None, approve=None, profile_dir=None, ask=None):
     return asyncio.run(bridge.call('sid-1', name, args, mode=mode, turn=turn if turn is not None else {},
-                                   approve=approve, prov=prov, profile_dir=profile_dir))
+                                   approve=approve, ask=ask, prov=prov, profile_dir=profile_dir))
+
+
+def asker(outcome, seen):
+    async def ask(sid, question, options):
+        seen.append((question, options))
+        return outcome
+    return ask
 
 
 def approver(answer, seen):
@@ -328,3 +340,135 @@ def test_press_into_a_hosted_uwp_window_focuses_it_and_checks_before_typing():
         asyncio.run(prov.press('7', window_id='w-7', headed=True))
     assert caught.value.code == 'FOCUS_NOT_CONFIRMED'
     assert ['--headed', 'press', '7'] not in calls
+
+
+def test_real_input_signals_the_app_and_headless_does_not(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bridge, '_notify', sent.append)
+    prov, turn = FakeProvider(), {}
+    run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'click', 'ref': 'e3'}]}, prov=prov, turn=turn)
+    assert sent == []  # headless: nothing moves, no border
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'type', 'ref': 'e1', 'value': 'hi'}]},
+        prov=prov, turn=turn, mode='full-machine')
+    controls = [item['control'] for item in sent]
+    assert all(item['kind'] == 'desktop_control' for item in sent)
+    assert controls[0]['active'] and controls[0]['action'] == 'type' and (controls[0]['x'], controls[0]['y']) == (220, 110)
+    assert controls[0]['app'] == 'Notepad' and controls[0]['sessionId'] == 'sid-1'
+    assert controls[-1]['active'] is False and len(controls) == 2
+
+
+def test_control_ends_even_when_the_action_fails(monkeypatch):
+    sent = []
+    monkeypatch.setattr(bridge, '_notify', sent.append)
+    prov, turn = FakeProvider(), {}
+    prov.fail_press = True
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'ctrl+s'}]},
+        prov=prov, turn=turn, mode='full-machine')
+    assert [item['control']['active'] for item in sent] == [True, False]
+
+
+def test_denied_input_draws_no_border(monkeypatch):
+    sent, seen = [], []
+    monkeypatch.setattr(bridge, '_notify', sent.append)
+    prov, turn = FakeProvider(), {}
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'ctrl+s'}]},
+        prov=prov, turn=turn, approve=approver(None, seen))
+    assert sent == [] and seen
+
+
+def test_fill_secret_owner_types_and_nothing_leaks(monkeypatch):
+    sent, seen = [], []
+    monkeypatch.setattr(bridge, '_notify', sent.append)
+    prov, turn = FakeProvider(), {}
+    run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
+    out = run('desktop_fill_secret', {'window': 'w-1', 'ref': 'e2', 'label': 'the password'}, prov=prov, turn=turn,
+              mode='full-machine', ask=asker({'status': 'answered', 'choice': 'approve'}, seen))
+    assert out['ok']
+    assert ('act', 'focus', '@s9abc:e2', (), True) in prov.calls  # Full access: caret put in the field
+    assert 'yourself' in seen[0][0]
+    assert sent[0]['control']['owner'] is True and sent[-1]['control']['active'] is False
+    # The owner typed something into the free-text box instead: never handed to the model.
+    out = run('desktop_fill_secret', {'window': 'w-1', 'ref': 'e2', 'label': 'the password'}, prov=prov, turn=turn,
+              mode='full-machine', ask=asker({'status': 'answered', 'choice': 'other', 'note': 'hunter2'}, []))
+    assert not out['ok'] and 'hunter2' not in json.dumps(out)
+
+
+def test_fill_secret_below_full_does_not_take_focus():
+    prov, turn, seen = FakeProvider(), {}, []
+    run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
+    out = run('desktop_fill_secret', {'window': 'w-1', 'ref': 'e2', 'label': 'PIN'}, prov=prov, turn=turn,
+              ask=asker({'status': 'answered', 'choice': 'approve'}, seen))
+    assert out['ok'] and not [c for c in prov.calls if c[:2] == ('act', 'focus')]
+    assert 'click and type' in seen[0][0]
+    assert 'error' in run('desktop_fill_secret', {'window': 'w-1', 'ref': 'e2', 'label': 'PIN'}, prov=prov, turn=turn)
+
+
+def test_ask_owner_returns_the_label_or_typed_text():
+    prov = FakeProvider()
+    question = {'question': 'Which file?', 'options': ['a.txt', 'b.txt', 'c.txt']}
+    seen = []
+    assert run('desktop_ask_owner', question, prov=prov, mode='ask',
+               ask=asker({'status': 'answered', 'choice': 'o1'}, seen))['answer'] == 'b.txt'
+    assert [o['label'] for o in seen[0][1]] == ['a.txt', 'b.txt', 'c.txt']
+    assert run('desktop_ask_owner', question, prov=prov, ask=asker({'status': 'answered', 'choice': 'reject'}, []))['answer'] == 'c.txt'
+    assert run('desktop_ask_owner', question, prov=prov,
+               ask=asker({'status': 'answered', 'choice': 'other', 'note': 'd.txt'}, []))['answer'] == 'd.txt'
+    assert run('desktop_ask_owner', question, prov=prov, ask=asker({'status': 'expired'}, []))['answered'] is False
+    assert 'error' in run('desktop_ask_owner', question, prov=prov)  # nobody to ask
+
+
+def test_electron_apps_start_with_accessibility_on():
+    prov = FakeProvider()
+    run('desktop_launch', {'app': 'code', 'args': ['D:/x']}, prov=prov)
+    assert prov.launch_args == [bridge.ACCESSIBILITY_FLAG, 'D:/x']
+    run('desktop_launch', {'app': r'C:\Users\a\AppData\Local\slack\slack.exe'}, prov=prov)
+    assert prov.launch_args == [bridge.ACCESSIBILITY_FLAG]
+    run('desktop_launch', {'app': 'notepad'}, prov=prov)  # would open a file named like the flag
+    assert prov.launch_args == []
+    run('desktop_launch', {'app': 'code', 'accessible': False}, prov=prov)
+    assert prov.launch_args == []
+    run('desktop_launch', {'app': 'myelectronapp', 'accessible': True}, prov=prov)
+    assert prov.launch_args == [bridge.ACCESSIBILITY_FLAG]
+
+
+def test_observe_hints_when_electron_content_is_hidden():
+    prov = FakeProvider(app='Code.exe', title='VS Code')
+    assert 'force-renderer-accessibility' in run('desktop_observe', {'window': 'w-1'}, prov=prov)['hint']
+    assert 'hint' not in run('desktop_observe', {'window': 'w-1'}, prov=FakeProvider())
+
+
+def test_window_with_the_owners_tabs_is_never_closed():
+    # Windows 11 Notepad restores the owner's earlier tabs into the window an agent launches.
+    prov = FakeProvider()
+    async def tabs(window_id, *, role=None, name=None, text=None):
+        return [{'ref_id': '@s1:e1', 'role': 'tab', 'name': 'a'}, {'ref_id': '@s1:e2', 'role': 'tab', 'name': 'b'}] \
+            if role == 'tab' else []
+    prov.find = tabs
+    out = run('desktop_launch', {'app': 'notepad'}, prov=prov)
+    assert 'never close the window' in out['note']
+    closed = run('desktop_close', {'app': 'notepad'}, prov=prov)
+    assert closed['code'] == 'WINDOW_SHARED'
+    assert not [c for c in prov.calls if c[0] == 'close_window']
+
+
+def test_symbol_keys_go_through_the_focused_window(monkeypatch):
+    from agentbox.desktop import provider as provider_module
+    sent, argv_log = [], []
+    async def runner(argv):
+        argv_log.append(argv[1:])
+        if 'list-windows' in argv:
+            return 0, json.dumps({'ok': True, 'data': [{'id': 'w-5', 'is_focused': True}]})
+        return 0, json.dumps({'ok': True, 'data': {}})
+    monkeypatch.setattr(provider_module, '_send_unicode_char', sent.append)
+    prov = provider_module.AgentDesktopProvider('x.exe', runner=runner)
+    asyncio.run(prov.press('+', window_id='w-5', headed=True))
+    assert sent == ['+'] and ['--headed', 'focus-window', '--window-id', 'w-5'] in argv_log
+    async def other_window(argv):
+        if 'list-windows' in argv:
+            return 0, json.dumps({'ok': True, 'data': [{'id': 'w-6', 'is_focused': True}]})
+        return 0, json.dumps({'ok': True, 'data': {}})
+    prov = provider_module.AgentDesktopProvider('x.exe', runner=other_window)
+    with pytest.raises(DesktopError):
+        asyncio.run(prov.press('=', window_id='w-5', headed=True))
+    assert sent == ['+']  # nothing typed into the wrong window

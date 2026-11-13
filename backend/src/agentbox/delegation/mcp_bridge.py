@@ -166,7 +166,7 @@ class TurnBridge:
                 result = await desktop_bridge.call(sid, name, arguments, mode=self.modes.get(token, 'ask'),
                                                    turn=self.turns.setdefault(token, {}),
                                                    profile_dir=str(Path(store_path).parent) if store_path else None,
-                                                   approve=self._approve_input)
+                                                   approve=self._approve_input, ask=self._ask_owner)
             elif name in ('todo_write', 'todo_read'):
                 from .. import todos
                 result = todos.call(self.service.store, sid, name, arguments)
@@ -213,6 +213,18 @@ class TurnBridge:
             return None
         return {'approve': 'once', 'message': 'message', 'session': 'session',
                 'always': 'always'}.get(str(outcome.get('choice') or ''))
+
+    async def _ask_owner(self, sid, question, options):
+        """A question card (ask_user) for a desktop tool; returns the decision outcome or None."""
+        runtime = getattr(self.service, 'runtime', None)
+        decide = getattr(runtime, 'decision', None)
+        if decide is None:
+            return None
+        outcome = await decide(runtime.store.get(sid), 'ask_user', {'question': question, 'options': options})
+        resume = getattr(runtime, 'resume', None)
+        if callable(resume):
+            resume(sid)
+        return outcome
 
     async def close(self):
         self.bindings.clear()

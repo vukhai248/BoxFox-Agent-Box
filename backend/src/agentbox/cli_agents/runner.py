@@ -508,6 +508,16 @@ class CliRunner:
         delegation = getattr(self.runtime, 'delegation_service', None)
         if delegation is not None:
             await delegation.stop_children(sid)
+        # A desktop tool may be waiting for the owner (a card): settle it first, exactly like a
+        # native turn's stop, so no card is left hanging and the overlay ends.
+        pending_for = getattr(self.runtime, 'pending_for', None)
+        settle = getattr(self.runtime, 'settle', None)
+        if callable(pending_for) and callable(settle):
+            for record in list(pending_for(sid)):
+                try:
+                    settle(record, record['defaultChoice'], 'cancelled', 'session_cancelled', None)
+                except Exception:
+                    pass
         task = self.tasks.get(sid)
         if task is None:
             return False
