@@ -142,3 +142,15 @@ def test_keep_only_the_steps_that_did_the_job(tmp_path):
     assert out['steps'] == 1 and workflows.load(tmp_path, 'only-save')['steps'][0]['name'] == 'Save'
     bad = run('desktop_save_workflow', {'name': 'x', 'keep': [3]}, prov=prov, turn=turn, profile_dir=tmp_path)
     assert bad['code'] == 'WORKFLOW_KEEP'
+
+
+def test_agent_saves_on_its_own_but_never_overwrites_silently(tmp_path):
+    assert 'save it yourself' in bridge.PROMPT_HINT and 'check desktop_workflows' in bridge.PROMPT_HINT
+    prov = NotepadLike()
+    turn = record_a_session(prov, tmp_path)
+    assert run('desktop_save_workflow', {'name': 'report'}, prov=prov, turn=turn, profile_dir=tmp_path)['ok']
+    again = run('desktop_save_workflow', {'name': 'Report', 'keep': [2]}, prov=prov, turn=turn, profile_dir=tmp_path)
+    assert again['code'] == 'WORKFLOW_EXISTS' and len(workflows.load(tmp_path, 'report')['steps']) == 2
+    out = run('desktop_save_workflow', {'name': 'report', 'keep': [2], 'replace': True}, prov=prov, turn=turn,
+              profile_dir=tmp_path)
+    assert out['ok'] and len(workflows.load(tmp_path, 'report')['steps']) == 1
