@@ -729,6 +729,19 @@ def create_app(runtime):
     app.router.add_get('/api/agent/desktop/lease', desktop_routes.desktop_lease)
     app.router.add_post('/api/agent/desktop/lease', desktop_routes.desktop_lease)
     app.router.add_post('/api/agent/desktop/inspect-element', desktop_routes.desktop_inspect_element)
+    async def desktop_grants(request):
+        """Settings → Computer: apps the owner let agents drive with the real mouse/keyboard."""
+        profile = Path(runtime.store.path).parent
+        if request.method == 'DELETE':
+            app_name = request.query.get('app', '')
+            scope = request.query.get('scope', 'all')
+            if not app_name or scope not in ('always', 'session', 'all'):
+                return web.json_response({'error': 'Pass app and scope (always, session or all).'}, status=400)
+            return web.json_response({'grants': desktop_bridge.revoke_grant(profile, app_name, scope)})
+        return web.json_response({'grants': desktop_bridge.list_grants(profile)})
+
+    app.router.add_get('/api/agent/desktop/grants', desktop_grants)
+    app.router.add_delete('/api/agent/desktop/grants', desktop_grants)
     app.router.add_get('/api/agent/permissions', permission_routes.permissions)
     app.router.add_put('/api/agent/permissions', permission_routes.permissions)
     app.router.add_post('/api/agent/permissions/decide', permission_routes.permissions_decide)
@@ -877,6 +890,11 @@ def main():
         startup_mark('desktop-prepare')
         hooks_ok, hooks_code = shared_desktop.install_hooks()
         startup_mark('input-hooks')
+        if hooks_ok:
+            # The hooks bump `generation` on every input a PERSON makes (injected input is skipped):
+            # the desktop_* tools stop when the owner touches the mouse/keyboard mid-takeover.
+            from ..desktop import bridge as desktop_bridge
+            desktop_bridge.set_human_input_probe(lambda: shared_desktop.generation)
         system_log.write('desktop.ready', level='info' if prepared else 'warn',
                          message='điều khiển desktop đã sẵn sàng' if prepared else 'chưa sẵn sàng',
                          data={'prepared': prepared, 'prepareCode': prepare_code,

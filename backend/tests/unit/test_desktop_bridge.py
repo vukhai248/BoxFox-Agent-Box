@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from agentbox import permission_table
 from agentbox.desktop import bridge
 from agentbox.desktop.provider import DesktopError, DesktopProvider, locate, nfc
 
@@ -86,7 +87,8 @@ class FakeProvider(DesktopProvider):
 
 @pytest.fixture(autouse=True)
 def _fresh_grants(monkeypatch):
-    monkeypatch.setattr(bridge, '_UNTIL_QUIT', set())
+    from agentbox import permission_table
+    permission_table.reset_session_grants()
     monkeypatch.setattr(bridge, '_OPENED', {})
     monkeypatch.setattr(bridge, '_LAUNCH_POLL_SECONDS', 0)
     monkeypatch.setattr(bridge, '_notify', None)
@@ -168,10 +170,10 @@ def test_until_quit_and_always_grants(tmp_path):
     run('desktop_act', act, prov=prov, turn=turn, approve=approver('session', seen))
     run('desktop_act', act, prov=prov, turn={'desktop_snaps': {'w-1': 's9abc'}}, approve=approver('once', seen))
     assert len(seen) == 1  # until BoxFox closes: no card in a new message
-    bridge._UNTIL_QUIT.clear()
+    permission_table.reset_session_grants()
     run('desktop_act', act, prov=prov, turn={}, approve=approver('always', seen), profile_dir=str(tmp_path))
-    assert json.loads((tmp_path / 'desktop-grants.json').read_text())['notepad'] == ['input']
-    bridge._UNTIL_QUIT.clear()
+    assert json.loads((tmp_path / 'grants.json').read_text())['desktop_input']['notepad'] == ['always']
+    permission_table.reset_session_grants()
     run('desktop_act', act, prov=prov, turn={}, approve=approver('once', seen), profile_dir=str(tmp_path))
     assert len(seen) == 2  # saved grant: no card
 
@@ -342,13 +344,15 @@ def test_press_into_a_hosted_uwp_window_focuses_it_and_checks_before_typing():
     assert ['--headed', 'press', '7'] not in calls
 
 
-def test_real_input_signals_the_app_and_headless_does_not(monkeypatch):
+def test_real_input_and_background_work_signal_the_app(monkeypatch):
     sent = []
     monkeypatch.setattr(bridge, '_notify', sent.append)
     prov, turn = FakeProvider(), {}
     run('desktop_observe', {'window': 'w-1'}, prov=prov, turn=turn)
     run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'click', 'ref': 'e3'}]}, prov=prov, turn=turn)
-    assert sent == []  # headless: nothing moves, no border
+    # Headless: a calm background overlay (the owner's mouse stays free), then the end.
+    assert [(c['control']['active'], c['control'].get('background')) for c in sent] == [(True, True), (False, None)]
+    sent.clear()
     run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'type', 'ref': 'e1', 'value': 'hi'}]},
         prov=prov, turn=turn, mode='full-machine')
     controls = [item['control'] for item in sent]
@@ -472,3 +476,57 @@ def test_symbol_keys_go_through_the_focused_window(monkeypatch):
     with pytest.raises(DesktopError):
         asyncio.run(prov.press('=', window_id='w-5', headed=True))
     assert sent == ['+']  # nothing typed into the wrong window
+
+
+def test_owner_touch_takes_control_back(monkeypatch):
+    human = {'n': 0}
+    monkeypatch.setattr(bridge, '_human_probe', lambda: human['n'])
+    prov, turn = FakeProvider(), {}
+    real_press = prov.press
+    async def press(keys, **kw):
+        if keys == '2':
+            human['n'] += 1  # the owner moves the mouse while the agent types
+        return await real_press(keys, **kw)
+    prov.press = press
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': k} for k in '123']},
+              prov=prov, turn=turn, mode='full-machine')
+    assert [r['ok'] for r in out['results']] == [True, True, False]
+    assert out['results'][-1]['code'] == 'OWNER_TOOK_OVER'
+    assert [c[1] for c in prov.calls if c[0] == 'press'] == ['1', '2']
+    # Even in Full access, the next real input in this message asks the owner first.
+    seen = []
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': '3'}]}, prov=prov, turn=turn,
+              mode='full-machine', approve=approver('once', seen))
+    assert out['results'][0]['ok'] and 'took control back' in seen[0][1]
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': '4'}]}, prov=prov, turn=turn,
+              mode='full-machine', approve=approver(None, seen))
+    assert out['results'][0]['ok'] and len(seen) == 1  # asked once, then Full again
+
+
+def test_owner_touch_on_the_last_action_is_reported(monkeypatch):
+    human = {'n': 0}
+    monkeypatch.setattr(bridge, '_human_probe', lambda: human['n'])
+    prov, turn = FakeProvider(), {}
+    real_press = prov.press
+    async def press(keys, **kw):
+        human['n'] += 1
+        return await real_press(keys, **kw)
+    prov.press = press
+    out = run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'a'}]},
+              prov=prov, turn=turn, mode='full-machine')
+    assert out['results'][-1]['code'] == 'OWNER_TOOK_OVER' and turn.get('_owner_took_over')
+
+
+def test_settings_lists_and_revokes_remembered_grants(tmp_path):
+    prov, seen = FakeProvider(), []
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'a'}]}, prov=prov,
+        approve=approver('always', seen), profile_dir=tmp_path)
+    bridge.Grants(tmp_path).add('CalculatorApp.exe', 'session', {})
+    assert bridge.list_grants(tmp_path) == [{'app': 'calculatorapp', 'scopes': ['session']},
+                                            {'app': 'notepad', 'scopes': ['always']}]
+    assert bridge.revoke_grant(tmp_path, 'Notepad.exe', 'always') == [{'app': 'calculatorapp', 'scopes': ['session']}]
+    assert bridge.revoke_grant(tmp_path, 'CalculatorApp', 'all') == []
+    # Revoked: the next real input asks again.
+    run('desktop_act', {'window': 'w-1', 'actions': [{'do': 'press', 'keys': 'a'}]}, prov=prov,
+        approve=approver('once', seen), profile_dir=tmp_path)
+    assert len(seen) == 2

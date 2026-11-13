@@ -41,7 +41,6 @@ TOOL_NAMES = {
     'browser_site_notes': None,
 }
 # Scripts run with the page's access: only in modes where the owner allowed more than clicks.
-CODE_MODES = ('advance', 'full-machine')
 # Read-only: they look at the page the browser already shows.
 READ_ONLY = ('browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_screenshot',
              # Asking the owner changes nothing by itself; notes are BoxFox's own data.
@@ -246,10 +245,11 @@ async def call(sid, name, arguments, *, mode='ask', workspace=None, notes_dir=No
             return {'error': 'Site notes are not available here.'}
         from .browser_notes import SiteNotes, call as notes_call
         return notes_call(SiteNotes(notes_dir), arguments, current_url=turn.get('url'))
-    if name == 'browser_run_code' and mode not in CODE_MODES:
+    from . import permission_table
+    if name == 'browser_run_code' and permission_table.decide('browser_script', mode) != permission_table.ALLOW:
         return {'error': 'Running scripts in the page needs Advance or Full access mode; use the other browser tools, '
                          'or ask the owner to change the mode.'}
-    if name not in READ_ONLY and mode == 'ask':
+    if name not in READ_ONLY and permission_table.decide('browser_act', mode) != permission_table.ALLOW:
         return {'error': 'Opening pages and acting on them needs a task mode that allows actions (Auto or higher). '
                          'Ask the owner to do it in the Browser tab, or to change the mode; browser_snapshot '
                          'and the other read-only tools still work.'}

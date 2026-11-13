@@ -33,6 +33,26 @@ import sys
 import threading
 
 READ_KINDS = {'read', 'search', 'think', 'fetch'}
+
+
+
+def capability_of(kind):
+    """ACP tool kind → BoxFox capability (permission_table). Anything unknown counts as a shell command."""
+    if kind in READ_KINDS:
+        return 'read'
+    if kind in EDIT_KINDS:
+        return 'edit_project'
+    return 'shell'
+
+
+def _table_allows(capability, mode):
+    try:
+        from agentbox import permission_table
+    except ImportError:
+        # The shim runs as a script: put the backend's src folder on the path.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from agentbox import permission_table
+    return permission_table.decide(capability, mode) == permission_table.ALLOW
 EDIT_KINDS = {'edit'}
 REQUEST_TIMEOUT = 120
 MODE_IDS = {'ask': ('plan',), 'auto': ('accept-edits', 'acceptEdits', 'build'), 'advance': ('accept-edits', 'acceptEdits', 'build'),
@@ -133,8 +153,9 @@ class Agent:
         mode = self.config.get('mode', 'ask')
         allowed_tools = self.config.get('allowTools') or []
         own = any(name in title for name in allowed_tools)
-        allow = (mode == 'full-machine' or own or kind in READ_KINDS
-                 or (mode in ('auto', 'advance') and kind in EDIT_KINDS))
+        # One table for every BoxFox feature (permission_table). The shim cannot show a card, so
+        # anything the table would ask about is refused here.
+        allow = own or _table_allows(capability_of(kind), mode)
         emit({'type': 'permission', 'title': title[:200], 'kind': kind, 'allowed': allow})
         options = [o for o in params.get('options') or [] if isinstance(o, dict)]
         wanted = ('allow_once', 'allow_always') if allow else ('reject_once', 'reject_always')
