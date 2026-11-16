@@ -234,20 +234,23 @@ class CliRunner:
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
                                               effort=route.get('effort'), effort_supported=effort_supported,
                                               pr_mode=pr_mode, add_dirs=add_dirs)
-                turn_prompt = prompt
-                from ..delegation.mcp_bridge import supports_mcp
-                if supports_mcp(route['cli'], version):
-                    from ..todos import PROMPT_HINT
-                    turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
-                    from .. import browser_bridge
-                    if browser_bridge.endpoint() is not None:
-                        turn_prompt += ' ' + browser_bridge.PROMPT_HINT
-                    from ..desktop import bridge as desktop_bridge
-                    if desktop_bridge.available():
-                        turn_prompt += ' ' + desktop_bridge.PROMPT_HINT
-                if pr_mode:
-                    from ..pull_requests.descriptions import NOTICE
-                    turn_prompt += '\n\n' + NOTICE
+                from .commands import is_cli_slash_command
+                slash_turn = is_cli_slash_command(prompt)
+                turn_prompt = prompt.lstrip() if slash_turn else prompt
+                if not slash_turn:
+                    from ..delegation.mcp_bridge import supports_mcp
+                    if supports_mcp(route['cli'], version):
+                        from ..todos import PROMPT_HINT
+                        turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
+                        from .. import browser_bridge
+                        if browser_bridge.endpoint() is not None:
+                            turn_prompt += ' ' + browser_bridge.PROMPT_HINT
+                        from ..desktop import bridge as desktop_bridge
+                        if desktop_bridge.available():
+                            turn_prompt += ' ' + desktop_bridge.PROMPT_HINT
+                    if pr_mode:
+                        from ..pull_requests.descriptions import NOTICE
+                        turn_prompt += '\n\n' + NOTICE
                 if adapter.prompt_in_argv:
                     # Attach flag-shaped prompt text as the value of agy's -p option.
                     args += [f'-p={turn_prompt}']
@@ -394,14 +397,24 @@ class CliRunner:
             store.emit(sid, kind, data)
 
         def remember_session():
-            if adapter.session_id:
+            init_cmds = getattr(adapter, 'init_commands', None)
+            if adapter.session_id or init_cmds:
                 current = store.get(sid)['config']
                 sessions = current.setdefault('cliAgentState', {}).setdefault('sessions', {})
                 scopes = current['cliAgentState'].setdefault('sessionPrModes', {})
-                if (sessions.get(config['route']['cli']) != adapter.session_id
+                changed = False
+                if adapter.session_id and (
+                        sessions.get(config['route']['cli']) != adapter.session_id
                         or scopes.get(config['route']['cli']) != bool(config.get('prMode'))):
                     sessions[config['route']['cli']] = adapter.session_id
                     scopes[config['route']['cli']] = bool(config.get('prMode'))
+                    changed = True
+                if init_cmds:
+                    cmds = current['cliAgentState'].setdefault('commands', {})
+                    if cmds.get(config['route']['cli']) != init_cmds:
+                        cmds[config['route']['cli']] = init_cmds
+                        changed = True
+                if changed:
                     store.update_config(sid, current)
 
         async def read_pipe(pipe, parse):

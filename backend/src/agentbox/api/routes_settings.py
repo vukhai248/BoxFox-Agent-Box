@@ -243,6 +243,22 @@ def build(ctx):
 
     async def commands(request):
         if request.method == 'GET':
+            sid = request.query.get('session')
+            if sid:
+                known = getattr(ctx, 'known_session', None)
+                if known is not None:
+                    known(sid)
+                else:
+                    try:
+                        runtime.store.get(sid)
+                    except KeyError:
+                        raise ApiError('SESSION_NOT_FOUND', 'session not found', 404) from None
+                from ..cli_agents.commands import commands_for_session
+                cli_override = request.query.get('cli') or None
+                return web.json_response({
+                    'commands': commands_for_session(runtime, sid, cli_override=cli_override),
+                    'custom': runtime.commands.custom(),
+                })
             return web.json_response({'commands': runtime.commands.list(), 'custom': runtime.commands.custom()})
         return web.json_response(runtime.commands.save(await request.json()), status=201)
 

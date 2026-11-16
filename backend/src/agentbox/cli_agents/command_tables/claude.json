@@ -1,0 +1,551 @@
+{
+  "cli": "claude",
+  "version": "2.1.310",
+  "commands": [
+    {
+      "name": "add-dir",
+      "description": "Add an additional working directory to the session",
+      "argumentHint": "<path>",
+      "run": "terminal"
+    },
+    {
+      "name": "advisor",
+      "description": "Configure or ask the advisor model for guidance",
+      "argumentHint": "[question]",
+      "run": "prompt"
+    },
+    {
+      "name": "agents",
+      "description": "Manage custom subagent definitions",
+      "run": "terminal"
+    },
+    {
+      "name": "auto-mode-setup",
+      "description": "Configure auto-mode permission classifier",
+      "run": "terminal"
+    },
+    {
+      "name": "autocompact",
+      "description": "Configure automatic context compaction",
+      "argumentHint": "[on|off]",
+      "run": "prompt"
+    },
+    {
+      "name": "batch",
+      "description": "Run a change in parallel across many files",
+      "argumentHint": "<instruction>",
+      "run": "prompt"
+    },
+    {
+      "name": "branch",
+      "description": "Branch or fork the current conversation",
+      "argumentHint": "[name]",
+      "run": "terminal"
+    },
+    {
+      "name": "btw",
+      "description": "Ask a side question without adding to main history",
+      "argumentHint": "<question>",
+      "run": "terminal"
+    },
+    {
+      "name": "bug",
+      "description": "Report a bug or send feedback to Anthropic",
+      "argumentHint": "[message]",
+      "run": "terminal"
+    },
+    {
+      "name": "claude-api",
+      "description": "Build with the Claude API or Anthropic SDK",
+      "argumentHint": "[question]",
+      "run": "prompt"
+    },
+    {
+      "name": "clear",
+      "description": "Clear conversation and start a fresh task",
+      "run": "mapped",
+      "mappedTo": "new-task"
+    },
+    {
+      "name": "code-review",
+      "description": "Review current code changes or a pull request",
+      "argumentHint": "[target]",
+      "run": "prompt"
+    },
+    {
+      "name": "color",
+      "description": "Change the terminal prompt bar color",
+      "argumentHint": "[color]",
+      "run": "terminal"
+    },
+    {
+      "name": "compact",
+      "description": "Summarize conversation history to free context space",
+      "argumentHint": "[instructions]",
+      "run": "prompt"
+    },
+    {
+      "name": "config",
+      "description": "Open Claude Code configuration settings",
+      "run": "terminal"
+    },
+    {
+      "name": "context",
+      "description": "Show current context window token breakdown",
+      "run": "prompt"
+    },
+    {
+      "name": "copy",
+      "description": "Copy the last reply or code block to clipboard",
+      "run": "terminal"
+    },
+    {
+      "name": "cost",
+      "description": "Show token usage and cost for this session",
+      "run": "terminal"
+    },
+    {
+      "name": "dataviz",
+      "description": "Create data visualizations and charts",
+      "argumentHint": "<request>",
+      "run": "prompt"
+    },
+    {
+      "name": "debug",
+      "description": "Diagnose and fix bugs in the project",
+      "argumentHint": "[issue]",
+      "run": "prompt"
+    },
+    {
+      "name": "design",
+      "description": "Run Claude's built-in design skill",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "design-sync",
+      "description": "Synchronize design specs or tokens",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "desktop",
+      "description": "Continue the session in the Claude Desktop app",
+      "run": "terminal"
+    },
+    {
+      "name": "diff",
+      "description": "View uncommitted code changes",
+      "run": "mapped",
+      "mappedTo": "workbench:changes"
+    },
+    {
+      "name": "doctor",
+      "description": "Check Claude Code installation and config health",
+      "run": "terminal"
+    },
+    {
+      "name": "effort",
+      "description": "Set model reasoning effort level",
+      "argumentHint": "[level]",
+      "run": "mapped",
+      "mappedTo": "composer:model"
+    },
+    {
+      "name": "exit",
+      "description": "Exit the interactive Claude CLI session",
+      "run": "terminal"
+    },
+    {
+      "name": "export",
+      "description": "Export conversation transcript to file or clipboard",
+      "argumentHint": "[filename]",
+      "run": "terminal"
+    },
+    {
+      "name": "extra-usage",
+      "description": "Check or manage extra usage settings",
+      "run": "terminal"
+    },
+    {
+      "name": "fast",
+      "description": "Toggle fast inference mode",
+      "argumentHint": "[on|off]",
+      "run": "terminal"
+    },
+    {
+      "name": "feedback",
+      "description": "Send feedback about Claude Code",
+      "argumentHint": "[message]",
+      "run": "terminal"
+    },
+    {
+      "name": "fewer-permission-prompts",
+      "description": "Suggest allow rules to cut permission prompts",
+      "run": "prompt"
+    },
+    {
+      "name": "focus",
+      "description": "Toggle focus layout in the terminal UI",
+      "run": "terminal"
+    },
+    {
+      "name": "fork",
+      "description": "Fork the current conversation into a new branch",
+      "argumentHint": "[name]",
+      "run": "terminal"
+    },
+    {
+      "name": "heapdump",
+      "description": "Save a memory heap snapshot for diagnostics",
+      "run": "prompt"
+    },
+    {
+      "name": "help",
+      "description": "Show Claude Code built-in commands help",
+      "run": "terminal"
+    },
+    {
+      "name": "hooks",
+      "description": "View or configure lifecycle hooks",
+      "run": "terminal"
+    },
+    {
+      "name": "ide",
+      "description": "Connect or inspect IDE integrations",
+      "run": "terminal"
+    },
+    {
+      "name": "import",
+      "description": "Import configuration from another coding CLI",
+      "argumentHint": "[source]",
+      "run": "terminal"
+    },
+    {
+      "name": "init",
+      "description": "Generate a starter CLAUDE.md for this repository",
+      "run": "prompt"
+    },
+    {
+      "name": "insights",
+      "description": "Generate an activity report across recent sessions",
+      "run": "prompt"
+    },
+    {
+      "name": "install-github-app",
+      "description": "Set up Claude GitHub Actions integration",
+      "run": "terminal"
+    },
+    {
+      "name": "keybindings",
+      "description": "View or customize terminal keybindings",
+      "run": "terminal"
+    },
+    {
+      "name": "login",
+      "description": "Sign in to your Claude account",
+      "run": "terminal"
+    },
+    {
+      "name": "logout",
+      "description": "Sign out of your Claude account",
+      "run": "terminal"
+    },
+    {
+      "name": "loop",
+      "description": "Run a prompt repeatedly on a time interval",
+      "argumentHint": "[interval] <prompt>",
+      "run": "prompt"
+    },
+    {
+      "name": "mcp",
+      "description": "View and manage configured MCP servers",
+      "run": "terminal"
+    },
+    {
+      "name": "memory",
+      "description": "View or edit CLAUDE.md memory files",
+      "run": "terminal"
+    },
+    {
+      "name": "mobile",
+      "description": "Show QR code to continue on mobile",
+      "run": "terminal"
+    },
+    {
+      "name": "model",
+      "description": "Switch the active Claude model",
+      "argumentHint": "[model]",
+      "run": "mapped",
+      "mappedTo": "composer:model"
+    },
+    {
+      "name": "output-style",
+      "description": "Switch response output formatting style",
+      "argumentHint": "[style]",
+      "run": "terminal"
+    },
+    {
+      "name": "passes",
+      "description": "Manage Claude Code guest passes",
+      "run": "terminal"
+    },
+    {
+      "name": "permissions",
+      "description": "Change tool approval and permission mode",
+      "run": "mapped",
+      "mappedTo": "composer:permissions"
+    },
+    {
+      "name": "plan",
+      "description": "Enter plan mode before modifying files",
+      "argumentHint": "[task]",
+      "run": "terminal"
+    },
+    {
+      "name": "plugin",
+      "description": "Browse, install, or manage plugins",
+      "run": "terminal"
+    },
+    {
+      "name": "plugin-authoring",
+      "description": "Create or update a Claude Code plugin",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "pr-comments",
+      "description": "View and address pull request comments",
+      "argumentHint": "[pr]",
+      "run": "terminal"
+    },
+    {
+      "name": "privacy-settings",
+      "description": "View or update privacy preferences",
+      "run": "terminal"
+    },
+    {
+      "name": "recap",
+      "description": "Summarize recent session work",
+      "run": "prompt"
+    },
+    {
+      "name": "release-notes",
+      "description": "Show Claude Code release notes",
+      "run": "terminal"
+    },
+    {
+      "name": "reload-plugins",
+      "description": "Reload installed plugins from disk",
+      "run": "terminal"
+    },
+    {
+      "name": "reload-skills",
+      "description": "Reload skills and commands from disk",
+      "run": "prompt"
+    },
+    {
+      "name": "remote-control",
+      "description": "Enable remote control from web or mobile",
+      "argumentHint": "[name]",
+      "run": "terminal"
+    },
+    {
+      "name": "rename",
+      "description": "Rename the current session",
+      "argumentHint": "<name>",
+      "run": "prompt"
+    },
+    {
+      "name": "resume",
+      "description": "Resume a previous session",
+      "argumentHint": "[session]",
+      "run": "mapped",
+      "mappedTo": "palette:history"
+    },
+    {
+      "name": "review",
+      "description": "Review pull request or branch changes",
+      "argumentHint": "[pr]",
+      "run": "terminal"
+    },
+    {
+      "name": "rewind",
+      "description": "Rewind conversation and edits to an earlier step",
+      "run": "terminal"
+    },
+    {
+      "name": "run",
+      "description": "Execute a defined workflow",
+      "argumentHint": "[name]",
+      "run": "prompt"
+    },
+    {
+      "name": "run-skill-generator",
+      "description": "Generate a new skill package",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "sandbox",
+      "description": "Configure bash sandbox rules",
+      "run": "terminal"
+    },
+    {
+      "name": "schedule",
+      "description": "Manage scheduled remote tasks",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "security-review",
+      "description": "Run a security review of pending changes",
+      "argumentHint": "[scope]",
+      "run": "prompt"
+    },
+    {
+      "name": "simplify",
+      "description": "Simplify and clean up changed code",
+      "argumentHint": "[focus]",
+      "run": "prompt"
+    },
+    {
+      "name": "skill-doctor",
+      "description": "Diagnose skill loading and formatting issues",
+      "run": "prompt"
+    },
+    {
+      "name": "stats",
+      "description": "Show session and token usage statistics",
+      "run": "terminal"
+    },
+    {
+      "name": "status",
+      "description": "Show Claude Code version, account, and connection status",
+      "run": "terminal"
+    },
+    {
+      "name": "statusline",
+      "description": "Customize the terminal status line",
+      "run": "terminal"
+    },
+    {
+      "name": "stickers",
+      "description": "Open Claude Code stickers page",
+      "run": "terminal"
+    },
+    {
+      "name": "tasks",
+      "description": "View background tasks running in this session",
+      "run": "mapped",
+      "mappedTo": "workbench:subagents"
+    },
+    {
+      "name": "terminal-setup",
+      "description": "Install terminal keybindings such as Shift+Enter",
+      "run": "terminal"
+    },
+    {
+      "name": "theme",
+      "description": "Change the terminal UI color theme",
+      "run": "terminal"
+    },
+    {
+      "name": "todos",
+      "description": "View the session's to-do checklist",
+      "run": "mapped",
+      "mappedTo": "workbench:tasks"
+    },
+    {
+      "name": "ultrareview",
+      "description": "Run multi-agent cloud review on branch or PR",
+      "argumentHint": "[target]",
+      "run": "prompt"
+    },
+    {
+      "name": "update-config",
+      "description": "Update Claude Code settings files",
+      "argumentHint": "<change>",
+      "run": "prompt"
+    },
+    {
+      "name": "upgrade",
+      "description": "Open Claude subscription upgrade options",
+      "run": "terminal"
+    },
+    {
+      "name": "usage",
+      "description": "Show current usage and rate limits",
+      "run": "terminal"
+    },
+    {
+      "name": "usage-credits",
+      "description": "Check extra usage credit balance",
+      "run": "terminal"
+    },
+    {
+      "name": "verify",
+      "description": "Verify changes against tests and checks",
+      "argumentHint": "[target]",
+      "run": "prompt"
+    },
+    {
+      "name": "vim",
+      "description": "Toggle Vim keybindings in the terminal prompt",
+      "run": "terminal"
+    },
+    {
+      "name": "voice",
+      "description": "Toggle push-to-talk voice input",
+      "run": "terminal"
+    },
+    {
+      "name": "worktree",
+      "description": "Create or manage a git worktree session",
+      "argumentHint": "[name]",
+      "run": "terminal"
+    },
+    {
+      "name": "__remote-workflow",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "workflow-launch-exec",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "design-consent",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "design-revoke",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "goal",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "list-agents",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    },
+    {
+      "name": "team-onboarding",
+      "description": "",
+      "run": "prompt",
+      "hidden": true
+    }
+  ]
+}

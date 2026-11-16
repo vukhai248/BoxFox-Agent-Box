@@ -57,6 +57,10 @@ def register(app, runtime):
                 return error(exc.code, exc.message, exc.status)
         if request.path.endswith('/models'):
             result = await scanner.models(cli, refresh=request.query.get('refresh') == '1')
+        elif request.path.endswith('/commands'):
+            from ..cli_agents.commands import commands_for_cli
+            project_id = request.query.get('projectId') or None
+            result = {'commands': commands_for_cli(runtime, cli, project_id=project_id)}
         elif request.path.endswith('/connect'):
             result = await scanner.connect(cli)
         else:
@@ -68,4 +72,5 @@ def register(app, runtime):
     app.router.add_post('/api/agent/cli-agents/{cli}/connect', agent_action)
     app.router.add_post('/api/agent/cli-agents/{cli}/disconnect', agent_action)
     app.router.add_get('/api/agent/cli-agents/{cli}/models', agent_action)
+    app.router.add_get('/api/agent/cli-agents/{cli}/commands', agent_action)
     app.router.add_post('/api/agent/cli-agents/{cli}/test', agent_action)

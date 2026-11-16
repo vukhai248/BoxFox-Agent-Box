@@ -219,6 +219,61 @@ class ClaudeAdapter(Adapter):
         self._model_id = ''
         self._children: dict[str, ClaudeAdapter] = {}
         self._child_meta: dict[str, dict] = {}
+        self.slash_commands: list[str] = []
+        self.skills: list[str] = []
+        self.terminal_slash_commands: list[str] = []
+        self.cli_version: str | None = None
+        self.init_commands: dict[str, Any] | None = None
+        self._local_command_seen = False
+
+    def _capture_init(self, event: dict) -> None:
+        raw_cmds = event.get('slash_commands')
+        raw_skills = event.get('skills')
+        raw_term = event.get('terminal_slash_commands')
+        raw_ver = event.get('claude_code_version')
+        if isinstance(raw_cmds, list):
+            self.slash_commands = [x for x in raw_cmds if isinstance(x, str)]
+        if isinstance(raw_skills, list):
+            self.skills = [x for x in raw_skills if isinstance(x, str)]
+        if isinstance(raw_term, list):
+            self.terminal_slash_commands = [x for x in raw_term if isinstance(x, str)]
+        if isinstance(raw_ver, str) and raw_ver.strip():
+            self.cli_version = raw_ver.strip()
+        if any(isinstance(x, list) for x in (raw_cmds, raw_skills, raw_term)):
+            self.init_commands = {
+                'slashCommands': list(self.slash_commands),
+                'skills': list(self.skills),
+                'terminalSlashCommands': list(self.terminal_slash_commands),
+                **({'version': self.cli_version} if self.cli_version else {}),
+            }
+
+    def _local_command_note(self, event: dict, message: dict) -> list[Event] | None:
+        if (
+            event.get('is_api_error_message')
+            or message.get('model') != '<synthetic>'
+            or not ('local_command_run' in event or 'local_command_outcome' in event)
+        ):
+            return None
+        parts = [
+            block.get('text')
+            for block in (message.get('content') if isinstance(message.get('content'), list) else [])
+            if isinstance(block, dict) and block.get('type') == 'text' and isinstance(block.get('text'), str)
+        ]
+        note_text = '\n\n'.join(part for part in parts if part)
+        if not note_text and isinstance(event.get('local_command_source'), str):
+            note_text = re.sub(r'^<local-command-stdout>|</local-command-stdout>$', '',
+                               event['local_command_source'].strip())
+        self._local_command_seen = True
+        if not note_text:
+            return []
+        payload: dict[str, Any] = {'text': note_text}
+        cmd_name = _obj(event.get('local_command_run')).get('command')
+        if isinstance(cmd_name, str) and cmd_name:
+            payload['command'] = cmd_name
+        outcome_kind = _obj(event.get('local_command_outcome')).get('kind')
+        if isinstance(outcome_kind, str) and outcome_kind:
+            payload['outcome'] = outcome_kind
+        return [('system_note', payload)]
 
     def _child_start(self, tool_id: str, raw: Any) -> list[Event]:
         if not tool_id or tool_id in self._children:
@@ -306,6 +361,7 @@ class ClaudeAdapter(Adapter):
             self._session(event.get('session_id'))
             if isinstance(event.get('model'), str):
                 self._model_id = event['model']
+            self._capture_init(event)
         elif kind == 'stream_event':
             raw = _obj(event.get('event'))
             sub = raw.get('type')
@@ -328,6 +384,10 @@ class ClaudeAdapter(Adapter):
                     return self._text(f'{self._message}:{index}', delta.get('text', delta.get('thinking')), thought=delta.get('type') == 'thinking_delta', delta=True)
         elif kind in ('assistant', 'user'):
             message = _obj(event.get('message'))
+            if kind == 'assistant':
+                local_note = self._local_command_note(event, message)
+                if local_note is not None:
+                    return local_note
             message_id = message.get('id') or self._message
             if kind == 'assistant':
                 # The first snapshot belongs to the current stream even when
@@ -388,7 +448,12 @@ class ClaudeAdapter(Adapter):
                 return self._failure()
             self.completed = not self.failed
             events = []
-            if not self.text:
+            if self._local_command_seen or (
+                isinstance(event.get('local_command'), str) and event.get('num_turns') == 0
+            ):
+                if not self._local_command_seen and isinstance(event.get('result'), str) and event['result']:
+                    events.append(('system_note', {'text': event['result'], 'command': event['local_command']}))
+            elif not self.text:
                 events += self._text('result', event.get('result'))
             return events + self._usage(event.get('usage'))
         elif kind == 'error':
