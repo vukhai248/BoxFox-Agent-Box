@@ -239,10 +239,10 @@ def save_visual(
             next_n = int(versions[-1]["n"]) + 1 if versions else 1
         else:
             meta["seq"] = int(meta.get("seq") or 0) + 1
-            vid = f"v{meta['seq']}"
+            vid = f"vis-{meta['seq']}"
             while _record_path(root, vid).exists():
                 meta["seq"] += 1
-                vid = f"v{meta['seq']}"
+                vid = f"vis-{meta['seq']}"
             record = {"id": vid, "versions": [], "state": {}, "states": {}}
             versions = []
             next_n = 1

@@ -21,6 +21,7 @@ from agentbox.visuals import (
     get_visual_mode,
     get_visual_version,
     lint_visual,
+    list_visuals,
     put_visual_state,
     save_visual,
     set_global_visual_mode,
@@ -80,7 +81,8 @@ def test_store_versions_state_and_notifier(tmp_path: Path):
             height=300,
         )
         vid = v1["id"]
-        assert vid == "v1"
+        assert vid.startswith("vis-")
+        assert vid == "vis-1"
         assert v1["version"] == 1
         assert events[-1] == {"kind": "visual.updated", "sessionId": "s1", "id": vid, "version": 1}
 
@@ -120,6 +122,64 @@ def test_store_versions_state_and_notifier(tmp_path: Path):
         assert exc.value.code == "STATE_TOO_LARGE"
     finally:
         set_notifier(None)
+
+
+def test_store_legacy_v_id_read_and_update(tmp_path: Path):
+    store = FakeStore(tmp_path)
+    store.add("s1")
+
+    root = tmp_path / "visuals" / "s1"
+    root.mkdir(parents=True, exist_ok=True)
+    legacy_record = {
+        "id": "v3",
+        "versions": [
+            {
+                "n": 1,
+                "title": "Legacy Chart",
+                "code": "<svg viewBox='0 0 100 50'><title>Legacy</title></svg>",
+                "libs": [],
+                "createdAt": 1000.0,
+                "lint": {"errors": [], "warnings": []},
+            }
+        ],
+        "state": {},
+        "states": {},
+    }
+    (root / "v3.json").write_text(json.dumps(legacy_record), encoding="utf-8")
+    (root / "meta.json").write_text(json.dumps({"seq": 3, "ids": ["v3"]}), encoding="utf-8")
+
+    loaded = get_visual(store, "s1", "v3")
+    assert loaded["id"] == "v3"
+    assert loaded["version"] == 1
+    assert loaded["title"] == "Legacy Chart"
+    assert get_visual_version(store, "s1", "v3", 1)["title"] == "Legacy Chart"
+
+    updated = save_visual(
+        store,
+        "s1",
+        visual_id="v3",
+        title="Legacy Chart Updated",
+        code="<div><h2>Updated</h2></div>",
+        libs=[],
+        lint={"errors": [], "warnings": []},
+    )
+    assert updated["id"] == "v3"
+    assert updated["version"] == 2
+    assert get_visual(store, "s1", "v3")["latestVersion"] == 2
+    assert put_visual_state(store, "s1", "v3", {"tab": 1})["ok"] is True
+
+    created = save_visual(
+        store,
+        "s1",
+        title="New Visual",
+        code="<div><h2>New</h2></div>",
+        libs=[],
+        lint={"errors": [], "warnings": []},
+    )
+    assert created["id"].startswith("vis-")
+    assert created["id"] == "vis-4"
+    assert created["version"] == 1
+    assert [item["id"] for item in list_visuals(store, "s1")] == ["v3", "vis-4"]
 
 
 def test_store_size_caps_exclude_bf_data_from_code_budget(tmp_path: Path):
@@ -304,6 +364,8 @@ def test_guide_diagram_recipe_and_examples():
     diagram_topic = TOPICS["diagram"]
     for token in ("720", "11", "animateMotion"):
         assert token in diagram_topic, f"Missing {token!r} in diagram topic"
+    for token in ("8.2", "28", "+ 20"):
+        assert token in _DIAGRAM_RECIPE, f"Missing {token!r} in _DIAGRAM_RECIPE"
 
     assert re.search(r"maintainAspectRatio\s*:\s*false", EXAMPLE_BAR_DATA)
 
@@ -353,7 +415,8 @@ def test_guide_topics_and_tools(tmp_path: Path):
         {"title": "Gaussian Interactive", "code": code, "height": 340},
     )
     assert "error" not in created
-    assert created["id"] == "v1"
+    assert created["id"].startswith("vis-")
+    assert created["id"] == "vis-1"
     assert created["version"] == 1
     assert created["lint"]["warnings"] == []
 
@@ -361,7 +424,7 @@ def test_guide_topics_and_tools(tmp_path: Path):
         store,
         "s1",
         "show_visual",
-        {"id": "v1", "title": "Gaussian Interactive v2", "code": code, "height": 360},
+        {"id": "vis-1", "title": "Gaussian Interactive v2", "code": code, "height": 360},
     )
     assert "error" not in updated
     assert updated["version"] == 2

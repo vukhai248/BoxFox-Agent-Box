@@ -179,57 +179,57 @@ EXAMPLE_ARCH_TABS = """<style>
         </marker>
       </defs>
       <g class="bv on">
-        <rect class="bg" x="24" y="36" width="672" height="368" rx="14"/>
-        <text class="bgl" x="40" y="56">Local Machine · 127.0.0.1</text>
-        <path id="e0-1" class="be" d="M260 140 L452 140"/>
-        <path id="e0-2" class="be" d="M554 176 L554 288"/>
+        <rect class="bg" x="20" y="16" width="680" height="404" rx="14"/>
+        <text class="bgl" x="36" y="36">Local Machine · 127.0.0.1</text>
+        <path id="e0-1" class="be" d="M260 116 L452 116"/>
+        <path id="e0-2" class="be" d="M554 152 L554 288"/>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e0-1"/></animateMotion></circle>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e0-2"/></animateMotion></circle>
-        <rect class="bp" x="304" y="130" width="104" height="20" rx="10"/><text class="bel" x="356" y="140">stdio · pipe</text>
-        <rect class="bp" x="506" y="222" width="96" height="20" rx="10"/><text class="bel" x="554" y="232">TCP :5432</text>
-        <rect class="bn" x="64" y="104" width="196" height="72" rx="36"/><text class="bnt" x="162" y="134">Agent</text><text class="bns" x="162" y="154">CLI / Host process</text>
-        <rect class="bnf" x="456" y="104" width="196" height="72" rx="36"/><text class="bnt" x="554" y="134">MCP server</text><text class="bns" x="554" y="154">Local subprocess</text>
+        <rect class="bp" x="304" y="106" width="104" height="20" rx="10"/><text class="bel" x="356" y="116">stdio · pipe</text>
+        <rect class="bp" x="506" y="210" width="96" height="20" rx="10"/><text class="bel" x="554" y="220">TCP :5432</text>
+        <rect class="bn" x="64" y="80" width="196" height="72" rx="36"/><text class="bnt" x="162" y="110">Agent</text><text class="bns" x="162" y="130">CLI / Host process</text>
+        <rect class="bnf" x="456" y="80" width="196" height="72" rx="36"/><text class="bnt" x="554" y="110">MCP server</text><text class="bns" x="554" y="130">Local subprocess</text>
         <rect class="bn" x="456" y="292" width="196" height="72" rx="36"/><text class="bnt" x="554" y="322">Database</text><text class="bns" x="554" y="342">Local :5432</text>
       </g>
       <g class="bv">
-        <rect class="bg" x="24" y="148" width="672" height="278" rx="14"/>
-        <text class="bgl" x="40" y="168">1 Server · Docker Host</text>
-        <rect class="bg" x="372" y="170" width="304" height="238" rx="14"/>
-        <text class="bgl" x="388" y="190">Docker Internal Network</text>
-        <path id="e1-1" class="be" d="M138 84 L138 206"/>
-        <path id="e1-2" class="be" d="M232 244 L422 244"/>
-        <path id="e1-3" class="be" d="M524 278 L524 320"/>
+        <rect class="bg" x="20" y="144" width="680" height="276" rx="14"/>
+        <text class="bgl" x="36" y="164">1 Server · Docker</text>
+        <rect class="bg" x="444" y="176" width="240" height="230" rx="14"/>
+        <text class="bgl" x="460" y="196">Docker Internal Network</text>
+        <path id="e1-1" class="be" d="M198 84 L198 206"/>
+        <path id="e1-2" class="be" d="M292 244 L464 244"/>
+        <path id="e1-3" class="be" d="M566 278 L566 318"/>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e1-1"/></animateMotion></circle>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e1-2"/></animateMotion></circle>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.9s"><mpath href="#e1-3"/></animateMotion></circle>
-        <rect class="bp" x="88" y="106" width="100" height="20" rx="10"/><text class="bel" x="138" y="116">HTTPS :443</text>
-        <rect class="bp" x="252" y="234" width="100" height="20" rx="10"/><text class="bel" x="302" y="244">HTTP :8000</text>
-        <rect class="bp" x="476" y="290" width="96" height="20" rx="10"/><text class="bel" x="524" y="300">TCP :5432</text>
-        <rect class="bn" x="44" y="16" width="188" height="68" rx="34"/><text class="bnt" x="138" y="44">Agent</text><text class="bns" x="138" y="64">Client · Internet</text>
-        <rect class="bn" x="44" y="210" width="188" height="68" rx="34"/><text class="bnt" x="138" y="238">Reverse proxy</text><text class="bns" x="138" y="258">TLS :443</text>
-        <rect class="bnf" x="426" y="210" width="196" height="68" rx="34"/><text class="bnt" x="524" y="238">MCP server</text><text class="bns" x="524" y="258">Container :8000</text>
-        <rect class="bn" x="426" y="324" width="196" height="68" rx="34"/><text class="bnt" x="524" y="352">Database</text><text class="bns" x="524" y="372">Container :5432</text>
+        <rect class="bp" x="148" y="104" width="100" height="20" rx="10"/><text class="bel" x="198" y="114">HTTPS :443</text>
+        <rect class="bp" x="328" y="234" width="100" height="20" rx="10"/><text class="bel" x="378" y="244">HTTP :8000</text>
+        <rect class="bp" x="518" y="288" width="96" height="20" rx="10"/><text class="bel" x="566" y="298">TCP :5432</text>
+        <rect class="bn" x="104" y="16" width="188" height="68" rx="34"/><text class="bnt" x="198" y="44">Agent</text><text class="bns" x="198" y="64">Client · Internet</text>
+        <rect class="bn" x="104" y="210" width="188" height="68" rx="34"/><text class="bnt" x="198" y="238">Reverse proxy</text><text class="bns" x="198" y="258">TLS :443</text>
+        <rect class="bnf" x="468" y="210" width="196" height="68" rx="34"/><text class="bnt" x="566" y="238">MCP server</text><text class="bns" x="566" y="258">Container :8000</text>
+        <rect class="bn" x="468" y="322" width="196" height="68" rx="34"/><text class="bnt" x="566" y="350">Database</text><text class="bns" x="566" y="370">Container :5432</text>
       </g>
       <g class="bv">
-        <rect class="bg" x="20" y="144" width="680" height="284" rx="14"/>
-        <text class="bgl" x="36" y="164">VPC · Isolated Network</text>
-        <rect class="bg" x="36" y="176" width="220" height="122" rx="14"/>
-        <text class="bgl" x="52" y="196">Public Subnet · Host 1</text>
-        <rect class="bg" x="408" y="176" width="276" height="236" rx="14"/>
-        <text class="bgl" x="424" y="196">Private Subnet · SG-MCP</text>
-        <path id="e2-1" class="be" d="M146 84 L146 208"/>
-        <path id="e2-2" class="be" d="M240 246 L444 246"/>
-        <path id="e2-3" class="be" d="M546 280 L546 324"/>
+        <rect class="bg" x="20" y="144" width="680" height="276" rx="14"/>
+        <text class="bgl" x="36" y="164">VPC · Isolated</text>
+        <rect class="bg" x="36" y="176" width="272" height="118" rx="14"/>
+        <text class="bgl" x="52" y="196">Public Subnet</text>
+        <rect class="bg" x="460" y="176" width="228" height="230" rx="14"/>
+        <text class="bgl" x="476" y="196">Private Subnet · SG-MCP</text>
+        <path id="e2-1" class="be" d="M198 84 L198 206"/>
+        <path id="e2-2" class="be" d="M292 244 L472 244"/>
+        <path id="e2-3" class="be" d="M574 278 L574 318"/>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e2-1"/></animateMotion></circle>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e2-2"/></animateMotion></circle>
         <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.9s"><mpath href="#e2-3"/></animateMotion></circle>
-        <rect class="bp" x="96" y="104" width="100" height="20" rx="10"/><text class="bel" x="146" y="114">HTTPS :443</text>
-        <rect class="bp" x="262" y="236" width="140" height="20" rx="10"/><text class="bel" x="332" y="246">HTTP :8000 + Token</text>
-        <rect class="bp" x="498" y="294" width="96" height="20" rx="10"/><text class="bel" x="546" y="304">TCP :5432</text>
-        <rect class="bn" x="52" y="16" width="188" height="68" rx="34"/><text class="bnt" x="146" y="44">Agent</text><text class="bns" x="146" y="64">Client · Internet</text>
-        <rect class="bn" x="52" y="212" width="188" height="68" rx="34"/><text class="bnt" x="146" y="240">Reverse proxy</text><text class="bns" x="146" y="260">DMZ · TLS :443</text>
-        <rect class="bnf" x="448" y="212" width="196" height="68" rx="34"/><text class="bnt" x="546" y="240">MCP server</text><text class="bns" x="546" y="260">Host 2 · :8000</text>
-        <rect class="bn" x="448" y="328" width="196" height="68" rx="34"/><text class="bnt" x="546" y="356">Database</text><text class="bns" x="546" y="376">Private :5432</text>
+        <rect class="bp" x="148" y="104" width="100" height="20" rx="10"/><text class="bel" x="198" y="114">HTTPS :443</text>
+        <rect class="bp" x="312" y="234" width="140" height="20" rx="10"/><text class="bel" x="382" y="244">HTTP :8000 + Token</text>
+        <rect class="bp" x="526" y="288" width="96" height="20" rx="10"/><text class="bel" x="574" y="298">TCP :5432</text>
+        <rect class="bn" x="104" y="16" width="188" height="68" rx="34"/><text class="bnt" x="198" y="44">Agent</text><text class="bns" x="198" y="64">Client · Internet</text>
+        <rect class="bn" x="104" y="210" width="188" height="68" rx="34"/><text class="bnt" x="198" y="238">Reverse proxy</text><text class="bns" x="198" y="258">DMZ · TLS :443</text>
+        <rect class="bnf" x="476" y="210" width="196" height="68" rx="34"/><text class="bnt" x="574" y="238">MCP server</text><text class="bns" x="574" y="258">Host 2 · :8000</text>
+        <rect class="bn" x="476" y="322" width="196" height="68" rx="34"/><text class="bnt" x="574" y="350">Database</text><text class="bns" x="574" y="370">Private :5432</text>
       </g>
     </svg>
   </div>
@@ -249,27 +249,30 @@ show((bf.state.get() || {}).tab, false);
 
 _DIAGRAM_RECIPE = (
     "Topic `diagram` (Architecture, flows, pipelines, comparisons):\n"
-    "- Canvas: inline SVG with `viewBox=\"0 0 720 H\"` (1 unit ≈ 1 px in chat; height 300–460 per view). "
-    "Wrap in `<div style=\"overflow-x:auto\">` with `svg{min-width:640px;width:100%;height:auto}` so text stays ≥ 11 px on narrow chat.\n"
-    "- Text sizes (viewBox units, nothing below 11): node title 15 / weight 600 / `var(--bf-text)`; "
-    "node subtitle 12 / `var(--bf-font-mono)` / `var(--bf-text-2)`; edge label 11.5 mono; "
-    "group label 11 mono italic `var(--bf-text-3)`. Vietnamese-safe (`var(--bf-font-sans)` / `var(--bf-font-mono)`).\n"
-    "- Nodes: pill `rx = height/2`, size 170–210 × 64–84, fill `var(--bf-surface-2)`, stroke `var(--bf-border-strong)` 1.25. "
-    "One focus node: fill `color-mix(in srgb, var(--bf-accent) 28%, var(--bf-surface))`, stroke `var(--bf-accent)`. Max 7 nodes/view.\n"
-    "- Groups: `<rect rx=\"14\" fill=\"none\" stroke=\"var(--bf-border)\" stroke-dasharray=\"5 4\">`, padding ≥ 16, label inside top-left.\n"
-    "- Edges: orthogonal or straight paths with ≥ 20 px clearance from nodes; stroke `var(--bf-text-3)` width 1.4, "
-    "`stroke-dasharray=\"2 4\"`; arrowhead `<marker>` filled `var(--bf-text-3)`.\n"
-    "- Edge labels: pill `<rect height=\"20\" rx=\"10\" fill=\"var(--bf-surface)\" stroke=\"var(--bf-border)\">` centred on the "
-    "path midpoint to mask the line. Short text: `HTTPS :443`, `TCP :5432`.\n"
-    "- Flow motion: one `<circle class=\"bf-flow-dot\" r=\"3.2\" fill=\"var(--bf-accent)\">` per edge with "
+    "- Canvas: inline SVG `viewBox=\"0 0 720 H\"` (1 unit ≈ 1 px; height 300–460/view). "
+    "Wrap in `<div style=\"overflow-x:auto\">` with `svg{min-width:640px;width:100%;height:auto}` so text stays ≥ 11 px.\n"
+    "- No dead space: viewBox height = content bottom + 20; first row starts ≤ 24 units from the top.\n"
+    "- Text (viewBox units, ≥ 11): title 15 / weight 600 / `var(--bf-text)`; "
+    "subtitle 12 / `var(--bf-font-mono)` / `var(--bf-text-2)`; edge label 11.5 mono; "
+    "group label 11 mono italic `var(--bf-text-3)`. Vietnamese-safe (`var(--bf-font-sans)`/`--bf-font-mono`).\n"
+    "- Nodes: pill `rx = height/2`, 170–210 × 64–84 (wider if needed), fill `var(--bf-surface-2)`, stroke `var(--bf-border-strong)` 1.25. "
+    "Focus node: `color-mix(in srgb, var(--bf-accent) 28%, var(--bf-surface))`, stroke `var(--bf-accent)`. Max 7 nodes/view.\n"
+    "- Fit text in nodes: width ≥ (longest line chars × 8.2 for 15 px titles, × 7.4 for 12 px mono subtitles) + 40. "
+    "Keep subtitles ≤ 24 chars; split longer ones into two lines.\n"
+    "- Groups: `<rect rx=\"14\" fill=\"none\" stroke=\"var(--bf-border)\" stroke-dasharray=\"5 4\">`, padding ≥ 16, label top-left.\n"
+    "- Edges: orthogonal/straight paths, ≥ 20 px node clearance; stroke `var(--bf-text-3)` 1.4, "
+    "`stroke-dasharray=\"2 4\"`; `<marker>` arrow filled `var(--bf-text-3)`.\n"
+    "- Edges never cross text: group labels sit top-left; an edge entering a group enters ≥ 28 px right of the label's end, or from another side.\n"
+    "- Edge labels: pill `<rect height=\"20\" rx=\"10\" fill=\"var(--bf-surface)\" stroke=\"var(--bf-border)\">` on path midpoint to mask the line. Short text (`HTTPS :443`, `TCP :5432`).\n"
+    "- Flow motion: `<circle class=\"bf-flow-dot\" r=\"3.2\" fill=\"var(--bf-accent)\">` per edge with "
     "`<animateMotion dur=\"1.8s\" repeatCount=\"indefinite\" begin=\"{i*0.45}s\"><mpath href=\"#edge-i\"/></animateMotion>` "
-    "in data-flow order. Add `@media (prefers-reduced-motion: reduce){ .bf-flow-dot{display:none} }`.\n"
-    "- Options/modes: segmented control above the SVG (`role=\"tablist\"`, equal-width buttons, `border-radius:999px`, "
+    "in flow order. Add `@media (prefers-reduced-motion: reduce){ .bf-flow-dot{display:none} }`.\n"
+    "- Modes: segmented control above SVG (`role=\"tablist\"`, equal-width, `border-radius:999px`, "
     "active = 1px `var(--bf-accent)` outline + `var(--bf-text)`, inactive `var(--bf-text-2)`). "
-    "Each mode is a `<g>` shown or hidden; save active tab with `bf.state.set({tab})` and restore on load.\n"
-    "- Steps: when nodes are steps, clicking one highlights its incoming/outgoing edges (solid, `var(--bf-accent)`) and dims "
-    "the rest to 0.35. Show ≤ 3 lines in a detail panel with one `bf.ask(\"Giải thích sâu hơn: …\")` button.\n"
-    "- Dark & light: only `var(--bf-*)` colours; call `bf.onTheme` only when colours are computed in JS."
+    "Toggle `<g>` views; persist tab with `bf.state.set({tab})`.\n"
+    "- Steps: clicking a step highlights incoming/outgoing edges (solid `var(--bf-accent)`) and dims the rest to 0.35. "
+    "Detail panel ≤ 3 lines + one `bf.ask(\"Giải thích sâu hơn: …\")` button.\n"
+    "- Theme: only `var(--bf-*)` colours; call `bf.onTheme` only for JS-computed colours."
 )
 
 GUIDE_EXAMPLES: dict[str, str] = {
