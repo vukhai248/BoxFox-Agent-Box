@@ -30,7 +30,9 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 
 READ_KINDS = {'read', 'search', 'think', 'fetch'}
 
@@ -81,6 +83,7 @@ def _table_allows(capability, mode):
     return permission_table.decide(capability, mode) == permission_table.ALLOW
 EDIT_KINDS = {'edit'}
 REQUEST_TIMEOUT = 120
+MCP_READY_TIMEOUT = 20
 MODE_IDS = {'ask': ('plan',), 'auto': ('accept-edits', 'acceptEdits', 'build'), 'advance': ('accept-edits', 'acceptEdits', 'build'),
             'full-machine': ('auto', 'build', 'accept-edits')}
 
@@ -104,6 +107,7 @@ class Agent:
         self.replies = {}
         self.lock = threading.Lock()
         self.replaying = False
+        self.suppress_all = False
         self.closed = threading.Event()
         try:
             threading.Thread(target=self._read, daemon=True).start()
@@ -163,8 +167,10 @@ class Agent:
             method = message.get('method')
             params = message.get('params') if isinstance(message.get('params'), dict) else {}
             if method == 'session/update':
-                if not self.replaying and isinstance(params.get('update'), dict):
-                    emit({'type': 'update', 'update': params['update']})
+                update = params.get('update')
+                if isinstance(update, dict) and not self.suppress_all:
+                    if not self.replaying or update.get('sessionUpdate') == 'available_commands_update':
+                        emit({'type': 'update', 'update': update})
             elif method == 'session/request_permission' and 'id' in message:
                 self._send({'jsonrpc': '2.0', 'id': message['id'], 'result': {'outcome': self.decide(params)}})
             elif 'id' in message:
@@ -292,11 +298,37 @@ def utf8_stdio():
             stream.reconfigure(encoding='utf-8', errors='replace')
 
 
+def required_tools(servers):
+    """Tools the BoxFox server must list before the turn is prompted. Canvas tools only when this turn has them."""
+    required = {'todo_write', 'child_status'}
+    for server in servers:
+        if server.get('name') == 'boxfox' and any(
+                e.get('name') == 'BOXFOX_CANVAS_TOOLS' and e.get('value') == '1' for e in server.get('env') or []):
+            required.add('mock_edit')
+    return required
+
+
+def wait_for_mcp(agent, receipt, required=frozenset({'todo_write', 'child_status'})):
+    """Only the server the agent actually asked for tools writes this per-attempt receipt."""
+    deadline = time.monotonic() + MCP_READY_TIMEOUT
+    while time.monotonic() < deadline:
+        try:
+            tools = json.loads(receipt.read_text(encoding='utf-8'))
+            if isinstance(tools, list) and set(required) <= set(tools):
+                return True
+        except (OSError, ValueError, TypeError):
+            pass
+        if agent.closed.wait(.05) or agent.proc.poll() is not None:
+            break
+    return False
+
+
 def list_levels(command, cwd):
     """`--levels`: the thought levels the agent offers for each model, read from its own config
     options (switching models sends no prompt, so this costs no tokens). One JSON line."""
     agent = Agent(command, cwd, {'mode': 'ask'})
     agent.replaying = True  # session updates are not output here
+    agent.suppress_all = True
     try:
         agent.request('initialize', {
             'protocolVersion': 1,
@@ -347,39 +379,59 @@ def main(argv):
             raise SystemExit(1)
 
     previous_handler = signal.signal(signal.SIGTERM, stop)
+    receipts = tempfile.TemporaryDirectory(prefix='boxfox-acp-')
     try:
-        agent = Agent(command, cwd, config)
-        if stopping:
-            raise SystemExit(1)
-        init = agent.request('initialize', {
-            'protocolVersion': 1,
-            'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
-            'clientInfo': {'name': 'boxfox', 'version': '1'},
-        })
-        capabilities = init.get('agentCapabilities') or {}
-        session, sid = None, None
-        resume = config.get('resume')
-        if resume and capabilities.get('loadSession'):
-            # Loading replays the conversation as updates: they are not this turn's output.
-            agent.replaying = True
-            try:
-                session = agent.request('session/load', {'sessionId': resume, 'cwd': cwd, 'mcpServers': servers})
-                sid = resume
-            except RequestError:
-                session = None
-            finally:
-                agent.replaying = False
-        if sid is None:
-            session = agent.request('session/new', {'cwd': cwd, 'mcpServers': servers})
-            sid = session.get('sessionId')
-        if not isinstance(sid, str) or not sid:
-            emit({'type': 'error', 'message': 'The agent did not start a session.'})
-            return 1
+        needs_mcp = any(s.get('name') == 'boxfox' for s in servers)
+        for attempt in range(2 if needs_mcp else 1):
+            receipt = Path(receipts.name) / f'{attempt}.json'
+            turn_servers = [dict(s) for s in servers]
+            for server in turn_servers:
+                if server.get('name') == 'boxfox':
+                    server['env'] = [e for e in server.get('env', []) if e.get('name') != 'BOXFOX_ACP_MCP_READY'] + [
+                        {'name': 'BOXFOX_ACP_MCP_READY', 'value': str(receipt)}]
+            agent = Agent(command, cwd, config)
+            if stopping:
+                raise SystemExit(1)
+            init = agent.request('initialize', {
+                'protocolVersion': 1,
+                'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
+                'clientInfo': {'name': 'boxfox', 'version': '1'},
+            })
+            capabilities = init.get('agentCapabilities') or {}
+            session, sid = None, None
+            resume = config.get('resume')
+            if resume and capabilities.get('loadSession'):
+                # Loading replays the conversation as updates: they are not this turn's output.
+                agent.replaying = True
+                try:
+                    session = agent.request('session/load', {'sessionId': resume, 'cwd': cwd, 'mcpServers': turn_servers})
+                    sid = resume
+                except RequestError:
+                    session = None
+                finally:
+                    agent.replaying = False
+            if sid is None:
+                session = agent.request('session/new', {'cwd': cwd, 'mcpServers': turn_servers})
+                sid = session.get('sessionId')
+            if not isinstance(sid, str) or not sid:
+                raise RuntimeError('The agent did not start a session.')
+            if config.get('model') and not choose_model(agent, sid, session or {}, config['model'], config.get('effort')):
+                emit({'type': 'error', 'message': f"The agent does not offer the model {config['model']}."})
+                return 1
+            choose_mode(agent, sid, session or {}, config.get('mode', 'ask'))
+            if not needs_mcp or wait_for_mcp(agent, receipt, required_tools(servers)):
+                break
+            if attempt == 1:
+                raise RuntimeError('BoxFox MCP tools were not accepted after two session starts; the turn was not prompted.')
+            agent.close()
+            agent = None
+        # Never persist a resume id from a session that did not accept its tools.
         emit({'type': 'session', 'sessionId': sid})
-        if config.get('model') and not choose_model(agent, sid, session or {}, config['model'], config.get('effort')):
-            emit({'type': 'error', 'message': f"The agent does not offer the model {config['model']}."})
-            return 1
-        choose_mode(agent, sid, session or {}, config.get('mode', 'ask'))
+        if isinstance(session, dict) and isinstance(session.get('availableCommands'), list):
+            emit({'type': 'update', 'update': {
+                'sessionUpdate': 'available_commands_update',
+                'availableCommands': session['availableCommands'],
+            }})
         reply = agent.request('session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': prompt}]}, timeout=None)
         usage = reply.get('usage') or (reply.get('_meta') or {}).get('usage')
         emit({'type': 'done', 'stopReason': reply.get('stopReason'), **({'usage': usage} if isinstance(usage, dict) else {})})
@@ -396,6 +448,7 @@ def main(argv):
             if agent is not None:
                 agent.close()
         finally:
+            receipts.cleanup()
             signal.signal(signal.SIGTERM, previous_handler)
 
 

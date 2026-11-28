@@ -152,6 +152,7 @@ def build(ctx):
             blocked = await app_surface.ensure_box(request, runtime, sid)
             if blocked:
                 raise ApiError(*blocked)
+        runner_for(runtime).wakes.owner_message(sid)
         result = await runtime.submit(sid, body.get('prompt'), body.get('image'), body.get('route'),
                                       body.get('invocationId'), images=body.get('images'),
                                       attachments=body.get('attachments'))
@@ -209,6 +210,7 @@ def build(ctx):
             # trả `DELETE_NOT_QUIESCENT` (trung thực, chủ dừng tay rồi xoá), và run chưa kết thúc thì
             # `run_closer` đóng trong chính giao dịch xoá.
             result = surface().deletion_confirm(runtime, sid, body)
+            runner_for(runtime).wakes.cancel_deleted()
         except Exception as exc:
             return surface_error(exc)
         hub.session_changed(sid)

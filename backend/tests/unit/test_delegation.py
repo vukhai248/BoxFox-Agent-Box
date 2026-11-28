@@ -5,18 +5,19 @@ from types import SimpleNamespace
 import pytest
 
 from agentbox.memory.session_store import SessionStore
-from agentbox.delegation.service import DelegationService, DelegateError
+from agentbox.delegation.service import DELEGATED_WORK_HINT, DelegationService, DelegateError
 
 
 def setup(tmp_path, *, mode='auto', blocked=False):
     store = SessionStore(tmp_path / 'sessions.sqlite')
     policy = SimpleNamespace(reload=lambda: None, mode_value=lambda: mode)
-    runtime = SimpleNamespace(store=store, tasks={}, executor=SimpleNamespace(policy=policy))
+    runtime = SimpleNamespace(store=store, tasks={}, executor=SimpleNamespace(policy=policy), submitted=[])
     parent = store.create({'machineBinding': {'mode': 'host', 'workspace': str(tmp_path), 'projectId': 'p'},
                            'instructions': 'Inherited instructions', 'prMode': False})
     runtime.create = lambda values, parent_id=None: store.create(dict(values), parent_id=parent_id)
 
     async def submit(sid, prompt, *args, **kwargs):
+        runtime.submitted.append((sid, prompt))
         store.save(sid, [{'role': 'user', 'content': prompt}], 'running')
         async def run():
             try:
@@ -74,6 +75,8 @@ def test_wait_returns_capped_text_and_lifecycle(tmp_path):
             assert child['config']['route'] == {'connectionId': 'custom', 'modelId': 'custom-model'}
             assert child['config']['machineBinding'] == rt.store.get(sid)['config']['machineBinding']
             assert child['config']['instructions'] == 'Inherited instructions'
+            assert child['config']['delegation']['helperIndex'] == 1
+            assert rt.submitted[0] == (child['id'], DELEGATED_WORK_HINT + '\n\nInspect\n\nContext:\nRelevant facts\n\nExpected output:\nA report')
             assert result['status'] == 'completed' and result['truncated'] is True
             assert 0 < len(result['text']) <= 16000
             events = [e['data'] for e in rt.store.events(sid) if e['type'] == 'child']
@@ -100,10 +103,117 @@ def test_depth_permissions_and_enabled_models(tmp_path):
                                                 'permissionMode': 'ask'})
             second = await service.delegate(first['sessionId'], {'agent': {'modelId': 'custom-model'},
                                                                 'goal': 'y', 'wait': True})
+            assert rt.store.get(second['sessionId'])['config']['delegation']['helperIndex'] == 2
+            assert all(DELEGATED_WORK_HINT in prompt for _, prompt in rt.submitted)
             assert rt.store.get(second['sessionId'])['config']['delegation']['permissionMode'] == 'ask'
             assert len(service.children(sid)['children']) == 2
             with pytest.raises(DelegateError, match='DEPTH'):
                 await service.delegate(second['sessionId'], {'agent': {'modelId': 'custom-model'}, 'goal': 'z'})
+        finally:
+            rt.store.close()
+    asyncio.run(scenario())
+
+
+def test_helper_builds_parent_frame_and_turn_end_releases_lock(tmp_path):
+    from agentbox.design_mock import apply_ops, list_frames
+
+    async def scenario():
+        rt, sid = setup(tmp_path)
+        try:
+            apply_ops(rt.store, sid, [{"op": "frame.create", "title": "Home", "width": 390}])
+            submit = rt.submit
+
+            async def build(child, prompt, *args, **kwargs):
+                apply_ops(rt.store, child, [{"op": "node.insert", "frame": "f1", "anchor": "body",
+                                            "position": "append", "html": "<h1>Done</h1>"}])
+                assert list_frames(rt.store, sid)[0]["ownerAgent"] == child
+                return await submit(child, prompt, *args, **kwargs)
+
+            rt.submit = build
+            service = DelegationService(rt)
+            result = await service.delegate(sid, {'agent': {'modelId': 'custom-model'}, 'goal': 'Build f1', 'wait': True})
+            assert result['status'] == 'completed'
+            assert list_frames(rt.store, sid)[0]["ownerAgent"] is None
+            events = [e['data'] for e in rt.store.events(sid) if e['type'] == 'design_mock']
+            child_events = [e for e in events if e['agent']['id'] == result['sessionId']]
+            assert [e['kind'] for e in child_events] == ['agent', 'ops', 'agent']
+            assert child_events[-1]['state'] == 'completed'
+            assert all(e['agent']['label'].endswith(' · 1') for e in child_events)
+            assert apply_ops(rt.store, sid, [{"op": "frame.rename", "frame": "f1", "title": "Parent again"}])['ok']
+        finally:
+            rt.store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('reply', [
+    'blocked: BoxFox Canvas tools are not available in this session.',
+    'I am blocked because mock_edit is unavailable; only supabase_mcp is connected.',
+    'Unfortunately, I cannot proceed because BoxFox tools are unavailable.',
+    'Tôi đang bị chặn (blocked) vì các công cụ BoxFox Canvas không có sẵn.',
+])
+def test_completed_helper_reporting_blocked_emits_failure_to_parent(tmp_path, reply):
+    async def scenario():
+        rt, sid = setup(tmp_path)
+        async def submit(child, prompt, **kwargs):
+            rt.store.save(child, [{'role': 'assistant', 'content': reply}], 'completed')
+        rt.submit = submit
+        try:
+            service = DelegationService(rt)
+            result = await service.delegate(sid, {'agent': {'modelId': 'custom-model'}, 'goal': 'Inspect'})
+            assert result['status'] == 'blocked'
+            assert 'blocked' in result['reason'].lower()
+            assert rt.store.child(result['sessionId'])['status'] == 'blocked'
+            notice = [e['data'] for e in rt.store.events(sid) if e['type'] == 'child'][-1]
+            assert notice['status'] == 'blocked' and notice['reason'] == result['reason']
+            assert service.child_status(sid, result['sessionId'])['status'] == 'blocked'
+        finally:
+            rt.store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('edit,parent_ended', [(False, False), (False, True), (True, False)])
+def test_named_canvas_frame_needs_an_applied_edit_even_if_helper_claims_done(tmp_path, edit, parent_ended):
+    from agentbox.design_mock import apply_ops
+
+    async def scenario():
+        rt, sid = setup(tmp_path)
+        apply_ops(rt.store, sid, [{'op': 'frame.create', 'title': 'Checkout', 'width': 390}])
+        async def submit(child, prompt, **kwargs):
+            # A failed tool attempt is not evidence of a built screen.
+            rt.store.emit(child, 'tool_start', {'id': 't', 'name': 'mock_edit', 'args': {'frame': 'f1'}})
+            if edit:
+                apply_ops(rt.store, child, [{'op': 'node.insert', 'frame': 'f1', 'anchor': 'body',
+                    'position': 'append', 'html': '<h1>Checkout</h1>'}])
+            rt.store.save(child, [{'role': 'user', 'content': prompt},
+                                  {'role': 'assistant', 'content': 'Completed the screen.'}], 'completed')
+            if parent_ended:
+                rt.store.save(sid, [], 'completed')
+        rt.submit = submit
+        try:
+            service = DelegationService(rt)
+            result = await service.delegate(sid, {'agent': {'modelId': 'custom-model'},
+                'goal': 'Build Checkout', 'context': 'Use existing frame f1.'})
+            assert result['status'] == ('completed' if edit else 'blocked')
+            if not edit:
+                assert 'mock_edit' in result['reason'] and 'f1' in result['reason']
+            if parent_ended:
+                assert rt.store.get(sid)['status'] == 'completed'
+                assert sid not in rt.tasks
+        finally:
+            rt.store.close()
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('reply', ['Fixed the issue that blocked checkout.', 'The blocked state is now handled.'])
+def test_summary_about_resolved_blocker_is_not_a_blocked_helper(tmp_path, reply):
+    async def scenario():
+        rt, sid = setup(tmp_path)
+        async def submit(child, prompt, **kwargs):
+            rt.store.save(child, [{'role': 'assistant', 'content': reply}], 'completed')
+        rt.submit = submit
+        try:
+            result = await DelegationService(rt).delegate(sid, {'agent': {'modelId': 'custom-model'}, 'goal': 'Inspect'})
+            assert result['status'] == 'completed'
         finally:
             rt.store.close()
     asyncio.run(scenario())

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import deque
 import os
 import re
 import subprocess
@@ -53,6 +54,312 @@ def locked_cli(config):
 CLI_NAMES = {'claude': 'Claude Code', 'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'Antigravity'}
 
 
+def canvas_hint_for_level(level):
+    if level == 'full':
+        from ..design_mock.tools import PROMPT_HINT
+        return PROMPT_HINT
+    if level == 'offer':
+        from ..design_mock.tools import OFFER_HINT
+        return OFFER_HINT
+    return ''
+
+
+def design_prompt_hint(store, sid, prompt):
+    from ..design_mock.gate import canvas_level
+    return canvas_hint_for_level(canvas_level(store, sid, prompt))
+
+
+QUICK_OWNER_TEXT_MAX = 400
+QUICK_HEADER_MAX = 1200
+QUICK_HEADER_MAX_FRAMES = 30
+QUICK_HEADER_INTRO = 'Quick canvas edit in a fresh context.'
+QUICK_HEADER_INSTRUCTION = (
+    'Read the frames named in the notes with mock_read, fix exactly what each note asks with mock_edit, '
+    'do not redesign or touch other frames, then reply in 1-3 sentences.'
+)
+QUICK_MEMO_MAX = 2500
+QUICK_MEMO_INTRO = (
+    "The owner's earlier messages in this task (verbatim, oldest first). They are standing instructions: when a note "
+    "conflicts with them, follow these, leave that part as it is, and say in your reply which note you did not follow "
+    "and why. When a note is too vague to apply without breaking them, ask instead of guessing."
+)
+CARRY_MAX_LINES = 10
+CARRY_MAX_LINE_CHARS = 300
+CARRY_REPLY_MAX_CHARS = 200
+CARRY_PREFIX = 'Since your last turn (separate quick edits):'
+STDERR_TAIL_LIMIT = 20
+DIAG_LINE_MAX = 200
+
+_DESIGN_NOTE_BLOCK_RE = re.compile(r'<design-note(?=\s|>)([^>]*)>\n?([\s\S]*?)\n?</design-note>')
+_CHAT_QUOTE_TAG_RE = re.compile(r'<chat-quote(?=\s|>)')
+_DESIGN_NOTES_INTRO_RE = re.compile(r'\n*Notes on the design \(fix all of them\):\n*')
+_ATTR_FRAME_RE = re.compile(r'\bframe="([^"]*)"')
+_ATTR_NODES_RE = re.compile(r'\bnodes="([^"]*)"')
+_NOTE_LINE_RE = re.compile(r'(?m)^Note:\s*([\s\S]*)$')
+_ANSI_RE = re.compile(r'\x1b\[[0-9;?]*[ -/]*[@-~]')
+_CONTROL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')
+_SECRET_LINE_RE = re.compile(r'key|token|bearer|sk-|secret', re.I)
+_QUOTA_LINE_RE = re.compile(
+    r'usage[\s_-]limit|quota|rate[\s_-]limit|(?<!\d)429(?!\d)|resource_exhausted'
+    r'|hit your limit|limit reached|try again at',
+    re.I,
+)
+
+
+def _collapse_ws(text: str) -> str:
+    return ' '.join(text.split())
+
+
+def _truncate_text(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ''
+    if len(text) <= limit:
+        return text
+    # ASCII only: non-ASCII marks can be lost on the way to a CLI's stdin on Windows.
+    if limit <= 3:
+        return '.' * limit
+    return text[:limit - 3].rstrip() + '...'
+
+
+def _owner_text_outside_design_notes(prompt: str) -> str:
+    rest = _DESIGN_NOTE_BLOCK_RE.sub('', prompt)
+    cleaned = _DESIGN_NOTES_INTRO_RE.sub('\n', rest)
+    return re.sub(r'\n{3,}', '\n\n', cleaned).strip()
+
+
+def is_quick_canvas_turn(store, sid: str, prompt: object) -> bool:
+    """True when `prompt` qualifies for a fresh-context quick canvas edit turn."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False
+    from .commands import is_cli_slash_command
+    if is_cli_slash_command(prompt):
+        return False
+    from ..design_mock.gate import get_quick_edits_mode
+    if get_quick_edits_mode(store, sid) != 'auto':
+        return False
+    if _CHAT_QUOTE_TAG_RE.search(prompt):
+        return False
+    if not _DESIGN_NOTE_BLOCK_RE.search(prompt):
+        return False
+    return len(_owner_text_outside_design_notes(prompt)) <= QUICK_OWNER_TEXT_MAX
+
+
+def _format_quick_frame_line(frame: dict, deck_positions: dict[str, tuple[int, int]]) -> str:
+    fid = str(frame.get('id') or '')
+    title = _truncate_text(_collapse_ws(str(frame.get('title') or 'Untitled')), 40)
+    width = frame.get('width')
+    height = frame.get('height')
+    size = f'{width}x{height}' if type(height) is int else f'{width}px'
+    parts = [fid, title, size]
+    deck = frame.get('deck')
+    if isinstance(deck, str) and deck and fid in deck_positions:
+        pos, total = deck_positions[fid]
+        parts.append(f'{deck} slide {pos}/{total}')
+    return ' | '.join(parts)
+
+
+def build_owner_memo(messages, current_prompt: str) -> str:
+    """The owner's own earlier messages for a quick turn, so it keeps the task's intent and constraints.
+
+    Only owner text goes in (agent replies are left out); design-note blocks are dropped; the newest messages are kept
+    when the total passes QUICK_MEMO_MAX. Empty when the owner said nothing else yet. BOXFOX_QUICK_MEMO=0 turns it off
+    (used to measure the difference).
+    """
+    if os.environ.get('BOXFOX_QUICK_MEMO') == '0':
+        return ''
+    current = _collapse_ws(_owner_text_outside_design_notes(current_prompt or ''))
+    texts: list[str] = []
+    for message in messages or []:
+        if not isinstance(message, dict) or message.get('role') != 'user':
+            continue
+        content = message.get('content')
+        if not isinstance(content, str):
+            continue
+        text = _collapse_ws(_owner_text_outside_design_notes(content))
+        if text and text != current:
+            texts.append(text)
+    if not texts:
+        return ''
+    kept: list[str] = []
+    used = len(QUICK_MEMO_INTRO) + 1
+    for text in reversed(texts):
+        line = '- ' + _truncate_text(text, 900)
+        if used + len(line) + 1 > QUICK_MEMO_MAX:
+            break
+        kept.append(line)
+        used += len(line) + 1
+    if not kept:
+        return ''
+    return '\n'.join([QUICK_MEMO_INTRO, *reversed(kept)])
+
+
+def build_quick_canvas_header(store, sid: str, cwd: str) -> str:
+    """Build the compact <= 1,200-char header prepended to a quick canvas turn."""
+    from ..design_mock.store import list_frames
+    try:
+        frames = list_frames(store, sid)
+    except Exception:
+        frames = []
+
+    deck_positions: dict[str, tuple[int, int]] = {}
+    by_deck: dict[str, list[tuple[int, int, str]]] = {}
+    for idx, frame in enumerate(frames):
+        deck = frame.get('deck')
+        if isinstance(deck, str) and deck:
+            by_deck.setdefault(deck, []).append((int(frame.get('order') or 0), idx, str(frame['id'])))
+    for items in by_deck.values():
+        items.sort()
+        total = len(items)
+        for pos, (_, _, fid) in enumerate(items, 1):
+            deck_positions[fid] = (pos, total)
+
+    intro = QUICK_HEADER_INTRO
+    instruction = QUICK_HEADER_INSTRUCTION
+    clean_cwd = _collapse_ws(str(cwd or ''))
+    max_proj_len = QUICK_HEADER_MAX - len(intro) - len(instruction) - 4
+    proj_line = f'Project: {clean_cwd}'
+    if len(proj_line) > max_proj_len:
+        keep = max(1, max_proj_len - len('Project: ...'))
+        proj_line = 'Project: ...' + clean_cwd[-keep:]
+
+    fixed_len = len(intro) + 1 + len(proj_line) + 1 + len(instruction)
+    frame_section: list[str] = []
+    if frames:
+        candidates = [_format_quick_frame_line(f, deck_positions) for f in frames[:QUICK_HEADER_MAX_FRAMES]]
+        header_tag = 'Frames:'
+        used = fixed_len + len(header_tag) + 1
+        kept: list[str] = []
+        for line in candidates:
+            if used + len(line) + 1 > QUICK_HEADER_MAX:
+                break
+            kept.append(line)
+            used += len(line) + 1
+        if kept:
+            frame_section = [header_tag, *kept]
+    header = '\n'.join([intro, proj_line, *frame_section, instruction])
+    return header[:QUICK_HEADER_MAX]
+
+
+def _compress_quick_notes(prompt: str) -> str:
+    items: list[str] = []
+    for match in _DESIGN_NOTE_BLOCK_RE.finditer(prompt):
+        attrs, body = match.group(1) or '', match.group(2) or ''
+        frame_m = _ATTR_FRAME_RE.search(attrs)
+        nodes_m = _ATTR_NODES_RE.search(attrs)
+        frame = frame_m.group(1).strip() if frame_m else ''
+        nodes = nodes_m.group(1).strip() if nodes_m else ''
+        note_m = _NOTE_LINE_RE.search(body)
+        note_text = _collapse_ws(note_m.group(1)) if note_m else _collapse_ws(body)
+        prefix = f'{frame}[{nodes}]' if (frame and nodes) else frame
+        if prefix and note_text:
+            items.append(f'{prefix}: {note_text}')
+        elif note_text or prefix:
+            items.append(note_text or prefix)
+    owner = _collapse_ws(_owner_text_outside_design_notes(prompt))
+    if owner:
+        items.append(owner)
+    return '; '.join(items) if items else _collapse_ws(prompt)
+
+
+def _format_carry_line(prompt: str, reply: str, status: str) -> str:
+    prefix = 'Quick canvas edit: '
+    sep = ' -> '
+    budget = CARRY_MAX_LINE_CHARS - len(prefix) - len(sep)
+    notes = _compress_quick_notes(prompt)
+    clean_reply = _collapse_ws(reply or '')
+    reply_snip = clean_reply[:CARRY_REPLY_MAX_CHARS] if clean_reply else f'({status})'
+    if len(notes) + len(reply_snip) > budget:
+        notes_budget = max(budget - len(reply_snip), 40)
+        notes = _truncate_text(notes, notes_budget)
+        reply_budget = budget - len(notes)
+        if len(reply_snip) > reply_budget:
+            reply_snip = _truncate_text(reply_snip, reply_budget)
+    return f'{prefix}{notes}{sep}{reply_snip}'[:CARRY_MAX_LINE_CHARS]
+
+
+def _append_carry(store, sid: str, line: str) -> None:
+    try:
+        current = store.get(sid)['config']
+    except KeyError:
+        return
+    state = current.setdefault('cliAgentState', {})
+    carry = [item for item in (state.get('carry') or []) if isinstance(item, str) and item.strip()]
+    carry.append(line[:CARRY_MAX_LINE_CHARS])
+    state['carry'] = carry[-CARRY_MAX_LINES:]
+    store.update_config(sid, current)
+
+
+def _clean_diag_line(text: str) -> str:
+    cleaned = _CONTROL_RE.sub('', _ANSI_RE.sub('', text))
+    return _collapse_ws(cleaned)
+
+
+def _is_secret_line(line: str) -> bool:
+    return bool(_SECRET_LINE_RE.search(line))
+
+
+def _extract_diag_strings(value, depth: int = 0) -> list[str]:
+    if depth > 3 or value is None:
+        return []
+    if isinstance(value, str):
+        return [line for line in (_clean_diag_line(part) for part in value.splitlines()) if line]
+    if isinstance(value, list):
+        out: list[str] = []
+        for item in value[:10]:
+            out.extend(_extract_diag_strings(item, depth + 1))
+        return out
+    if isinstance(value, dict):
+        out = []
+        for key in ('message', 'error', 'errors', 'detail', 'details', 'status', 'reason', 'data', 'text'):
+            if key in value:
+                out.extend(_extract_diag_strings(value[key], depth + 1))
+        return out
+    return []
+
+
+def _event_error_lines(event: dict) -> list[str]:
+    """Extract diagnostic lines from CLI error or failed-result JSON events only."""
+    kind = event.get('type')
+    is_failed_result = kind == 'result' and (bool(event.get('is_error')) or event.get('subtype') != 'success')
+    is_error_event = kind in ('error', 'turn.failed')
+    is_api_err = bool(event.get('is_api_error_message'))
+    if not (is_failed_result or is_error_event or is_api_err):
+        return []
+    lines: list[str] = []
+    if is_api_err:
+        msg = event.get('message')
+        if isinstance(msg, dict) and isinstance(msg.get('content'), list):
+            for block in msg['content']:
+                if isinstance(block, dict) and isinstance(block.get('text'), str):
+                    lines.extend(_extract_diag_strings(block['text']))
+    for key in ('error', 'errors', 'message', 'result'):
+        if key in event:
+            if key == 'message' and is_api_err and isinstance(event[key], dict):
+                continue
+            lines.extend(_extract_diag_strings(event[key]))
+    return lines
+
+
+def _classify_cli_failure(cli: str, returncode: int | None, failed: bool,
+                          stderr_lines, event_error_lines) -> CliAgentError | None:
+    if not returncode and not failed:
+        return None
+    all_lines = [*stderr_lines, *event_error_lines]
+    safe_all = [line for line in all_lines if not _is_secret_line(line)]
+    quota_line = next((line for line in safe_all if _QUOTA_LINE_RE.search(line)), None)
+    cli_name = CLI_NAMES.get(cli, cli)
+    if quota_line is not None:
+        return CliAgentError('CLI_AGENT_QUOTA', f'{cli_name} is out of quota: {quota_line[:DIAG_LINE_MAX]}')
+    if any(_QUOTA_LINE_RE.search(line) for line in all_lines):
+        return CliAgentError('CLI_AGENT_QUOTA', f'{cli_name} is out of quota.')
+    if returncode:
+        safe_stderr = [line for line in stderr_lines if not _is_secret_line(line)]
+        if safe_stderr:
+            return CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {returncode}: {safe_stderr[-1][:DIAG_LINE_MAX]}')
+        return CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {returncode}.')
+    return CliAgentError('CLI_AGENT_FAILED', 'CLI reported that the turn failed.')
+
+
 def lock_error(locked):
     name = CLI_NAMES.get(locked, locked)
     return CliAgentError('CLI_LOCKED', f'This task runs on {name}, which keeps its own memory of it. Choose another '
@@ -85,6 +392,12 @@ class CliRunner:
         self.timeout, self.output_limit, self.line_limit = timeout, output_limit, line_limit
         self.tasks, self.processes, self.locks = {}, {}, {}
         self.shipping = set()
+        self.compacting = set()
+        from .wake import WakeService
+        from .jobs import JobService
+        self.wakes = WakeService(self)
+        self.jobs = JobService(self)
+        self.runtime.cli_runner = self
         # Tasks open in the app's terminal: sid -> (MCP bridge, binding) living until it closes.
         self.terminals = {}
 
@@ -159,7 +472,11 @@ class CliRunner:
         from ..legacy_ports import LegacyOwnerChannel
         return LegacyOwnerChannel(self.runtime)
 
-    async def submit(self, sid, body, *, _pr_auto_fix=False):
+    async def start(self):
+        await self.jobs.recover()
+        await self.wakes.start()
+
+    async def submit(self, sid, body, *, _pr_auto_fix=False, _wake=None):
         async with self.locks.setdefault(sid, asyncio.Lock()):
             # Completed CLI output may still be committing/pushing. Never start the next
             # turn against a tree that shipping is reading or rotating.
@@ -172,14 +489,21 @@ class CliRunner:
                 raise CliAgentError('CLI_AGENT_PROMPT_REQUIRED', 'A non-empty prompt is required.')
             if len(prompt.encode('utf-8')) > 512 * 1024:
                 raise CliAgentError('CLI_AGENT_PROMPT_LIMIT', 'Prompt exceeds 512 KiB.')
-            if any(body.get(k) for k in ('image', 'images', 'attachments')):
-                raise CliAgentError('CLI_AGENT_ATTACHMENTS_UNSUPPORTED', 'CLI turns currently accept text only.')
+            if any(body.get(k) for k in ('image', 'attachments')):
+                raise CliAgentError('CLI_AGENT_ATTACHMENTS_UNSUPPORTED', 'CLI turns accept inline images only.')
+            from .attachments import validate_images, save_images
+            try:
+                images = validate_images(body.get('images'))
+            except ValueError as exc:
+                raise CliAgentError('CLI_AGENT_ATTACHMENTS_UNSUPPORTED', str(exc)) from None
+            if session['config'].get('readOnly'):
+                raise CliAgentError('SESSION_READ_ONLY', 'This session is read-only.', 409)
             cwd = self._binding(sid, session['config'])
             invocation = body.get('invocationId')
             if invocation is not None and (not isinstance(invocation, str) or not invocation or len(invocation) > 256):
                 raise CliAgentError('CLI_AGENT_INVOCATION_INVALID', 'invocationId must be a non-empty string up to 256 characters.')
             state = session['config'].get('cliAgentState') or {}
-            digest = hashlib.sha256(json.dumps([prompt, route], sort_keys=True).encode()).hexdigest()
+            digest = hashlib.sha256(json.dumps([prompt, route, body.get('images')] if images else [prompt, route], sort_keys=True).encode()).hexdigest()
             prior = (state.get('invocations') or {}).get(invocation) if invocation else None
             if prior:
                 if prior != digest:
@@ -196,9 +520,9 @@ class CliRunner:
                 # The harness restarted since: no terminal holds this session any more.
                 await self.close_terminal(sid, quiet=True)
                 session = self.runtime.store.get(sid)
-            if session['status'] in ('running', 'awaiting_decision') or sid in self.runtime.tasks:
+            if session['status'] in ('running', 'awaiting_decision') or sid in self.runtime.tasks or sid in self.compacting:
                 task = self.runtime.tasks.get(sid)
-                if task is None or not task.done():
+                if sid in self.compacting or task is None or not task.done():
                     raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
             scanner = self._scanner()
             names = {'claude': 'Claude Code', 'codex': 'Codex', 'opencode': 'OpenCode', 'agy': 'Antigravity'}
@@ -218,42 +542,94 @@ class CliRunner:
             session = self.runtime.store.get(sid)
             if not scanner.settings.enabled(route['cli']):
                 raise CliAgentError('CLI_AGENT_DISABLED', f"Connect {names[route['cli']]} in Settings › CLI agents first.", 409)
-            if session['status'] in ('running', 'awaiting_decision'):
+            if session['status'] in ('running', 'awaiting_decision') or sid in self.compacting:
                 raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
             config = session['config']
             # The project can be rebound or removed while CLI discovery awaits.
             cwd = self._binding(sid, config)
             mode = self._mode(sid)
+            if _wake is not None and self.wakes.busy(sid, session):
+                raise CliAgentError('SESSION_BUSY', 'A turn is already in progress.', 409)
             state = config.get('cliAgentState') or {}
             resume = (state.get('sessions') or {}).get(route['cli'])
             if (state.get('sessionPrModes') or {}).get(route['cli'], False) != bool(config.get('prMode')):
                 resume = None
             try:
+                from .commands import is_cli_slash_command
+                from ..design_mock.gate import canvas_level as _canvas_level, record_canvas_level as _record_canvas_level
+                from ..visuals.gate import visual_tools_enabled as _visual_tools_enabled
+                slash_turn = is_cli_slash_command(prompt)
+                design_slash = isinstance(prompt, str) and bool(prompt.lstrip().lower().startswith('/design') and (
+                    len(prompt.lstrip()) == 7 or prompt.lstrip()[7].isspace()
+                ))
+                quick_turn = (not slash_turn) and is_quick_canvas_turn(self.runtime.store, sid, prompt)
+                if quick_turn:
+                    resume = None
+                canvas_turn_level = (
+                    'full' if quick_turn
+                    else ('off' if (slash_turn and not design_slash) else _canvas_level(self.runtime.store, sid, prompt))
+                )
+                visual_tools_on = (
+                    (not slash_turn)
+                    and (not quick_turn)
+                    and _visual_tools_enabled(self.runtime.store, sid, prompt)
+                )
                 pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
                 add_dirs = [] if pr_mode else self._extra_dirs(sid, config, cwd)
                 args = command + adapter.argv(model_id=route.get('modelId'), resume_id=resume, mode=mode,
                                               effort=route.get('effort'), effort_supported=effort_supported,
                                               pr_mode=pr_mode, add_dirs=add_dirs)
-                from .commands import is_cli_slash_command
-                slash_turn = is_cli_slash_command(prompt)
-                turn_prompt = prompt.lstrip() if slash_turn else prompt
+                carry_used = False
+                if slash_turn:
+                    turn_prompt = prompt.lstrip()
+                elif quick_turn:
+                    quick_header = build_quick_canvas_header(self.runtime.store, sid, cwd)
+                    memo = build_owner_memo(session.get('messages'), prompt)
+                    turn_prompt = (f'{quick_header}\n\n{memo}\n\n{prompt}' if memo
+                                   else f'{quick_header}\n\n{prompt}')
+                else:
+                    carry = [line for line in (state.get('carry') or []) if isinstance(line, str) and line.strip()]
+                    if carry:
+                        turn_prompt = f'{CARRY_PREFIX}\n' + '\n'.join(carry) + f'\n\n{prompt}'
+                        carry_used = True
+                    else:
+                        turn_prompt = prompt
+                hints_parts: list[str] = []
                 if not slash_turn:
                     from ..delegation.mcp_bridge import supports_mcp
                     if supports_mcp(route['cli'], version):
+                        from .jobs import PROMPT_HINT as JOB_HINT
                         from ..todos import PROMPT_HINT
-                        turn_prompt += '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
+                        hint = '\n\nTo hand work to another agent, use the BoxFox delegate_task tool. ' + PROMPT_HINT
+                        hint += ' ' + JOB_HINT
                         from .. import browser_bridge
                         if browser_bridge.endpoint() is not None:
-                            turn_prompt += ' ' + browser_bridge.PROMPT_HINT
+                            hint += ' ' + browser_bridge.PROMPT_HINT
                         from ..desktop import bridge as desktop_bridge
                         if desktop_bridge.available():
-                            turn_prompt += ' ' + desktop_bridge.PROMPT_HINT
+                            hint += ' ' + desktop_bridge.PROMPT_HINT
+                        design_hint = canvas_hint_for_level(canvas_turn_level)
+                        if design_hint:
+                            hint += ' ' + design_hint
+                        if visual_tools_on:
+                            from ..visuals.tools import PROMPT_HINT as VISUAL_HINT
+                            hint += ' ' + VISUAL_HINT
+                        turn_prompt += hint
+                        hints_parts.append(hint)
                     if pr_mode:
                         from ..pull_requests.descriptions import NOTICE
-                        turn_prompt += '\n\n' + NOTICE
-                if adapter.prompt_in_argv:
-                    # Attach flag-shaped prompt text as the value of agy's -p option.
-                    args += [f'-p={turn_prompt}']
+                        pr_hint = '\n\n' + NOTICE
+                        turn_prompt += pr_hint
+                        hints_parts.append(pr_hint)
+                elif design_slash:
+                    from ..delegation.mcp_bridge import supports_mcp
+                    if supports_mcp(route['cli'], version):
+                        design_hint = canvas_hint_for_level(canvas_turn_level)
+                        if design_hint:
+                            hint = '\n\n' + design_hint
+                            turn_prompt += hint
+                            hints_parts.append(hint)
+                hints_text = ''.join(hints_parts)
                 env = dict(os.environ)
                 env.update(adapter.env(mode, pr_mode=pr_mode))
                 if hasattr(adapter, 'wrap_command'):
@@ -264,21 +640,46 @@ class CliRunner:
                                         f"{names[route['cli']]} only runs with Full access: switch the permission mode to "
                                         "Full access, or choose another agent.", 409) from None
                 raise CliAgentError('CLI_AGENT_PERMISSION_UNSUPPORTED', 'This CLI cannot enforce the selected permission mode.', 409) from None
+            wake_meta = self.wakes.claim(sid, _wake) if _wake is not None else None
+            if _wake is None and not _pr_auto_fix:
+                self.wakes.owner_message(sid)
             config['route'] = route
             state = config.setdefault('cliAgentState', {})
+            if carry_used:
+                state['carry'] = []
             if invocation:
                 state.setdefault('invocations', {})[invocation] = digest
             self.runtime.store.update_config(sid, config)
+            if not (slash_turn and not design_slash):
+                _record_canvas_level(self.runtime.store, sid, canvas_turn_level)
             messages = session['messages'] + [{'role': 'user', 'content': prompt}]
             self.runtime.store.save(sid, messages, 'running')
             turn = self.runtime.store.begin_turn(sid)
-            self.runtime.store.emit(sid, 'user', {'text': prompt, 'turnId': turn, 'invocationId': invocation})
+            image_block = save_images(self.runtime.store, sid, turn, images)
+            turn_prompt += image_block
+            if image_block:
+                messages[-1]['content'] += image_block
+                self.runtime.store.save(sid, messages, 'running')
+            from .context import measure_turn_addons
+            context_addons = measure_turn_addons(prompt, hints_text, image_block)
+            if adapter.prompt_in_argv:
+                # Attach flag-shaped prompt text as the value of agy's -p option.
+                args += [f'-p={turn_prompt}']
+            self.runtime.store.emit(sid, 'user', {'text': prompt, 'turnId': turn, 'invocationId': invocation,
+                                                **({'wake': wake_meta} if wake_meta else {}),
+                                                **({'images': body['images']} if images else {})})
             self.runtime.store.emit(sid, 'turn_start', {'turnId': turn, 'step': 1, 'route': route,
                                                       'cli': route['cli'], 'permissionMode': mode})
             task = asyncio.create_task(self._run(sid, prompt, args, env, cwd, adapter, turn,
                                                 {**config, '_prAutoFixTurn': _pr_auto_fix,
                                                  '_cliTurnPrompt': turn_prompt, '_cliVersion': version,
-                                                 '_cliMode': mode}))
+                                                 '_cliMode': mode, '_canvasLevel': canvas_turn_level,
+                                                 '_visualTools': visual_tools_on,
+                                                 '_quickTurn': quick_turn,
+                                                 '_slashTurn': slash_turn,
+                                                 '_cliResumeId': resume,
+                                                 '_contextAddons': context_addons,
+                                                 '_wakeActivity': self.wakes.activity.get(sid, 0)}))
             self.tasks[sid] = task
             self.runtime.tasks[sid] = task
 
@@ -335,13 +736,13 @@ class CliRunner:
                     self.runtime.store.emit(sid, 'pr_ship', {'status': 'committed'})
         except asyncio.CancelledError:
             if not ran:
-                self._preparation_failed(sid, turn, 'stopped')
+                self._preparation_failed(sid, turn, 'stopped', quick_turn=bool(config.get('_quickTurn')), prompt=prompt)
         except Exception as exc:
             code = exc.code if isinstance(exc, PrError) else 'PR_SHIP_FAILED'
             if ran:
                 self.runtime.store.emit(sid, 'pr_ship', {'status': 'error', 'code': code})
             else:
-                self._preparation_failed(sid, turn, 'error', code)
+                self._preparation_failed(sid, turn, 'error', code, quick_turn=bool(config.get('_quickTurn')), prompt=prompt)
         finally:
             self.shipping.discard(sid)
 
@@ -352,20 +753,26 @@ class CliRunner:
         try:
             record = await service_for(self.runtime).task_worktree(sid, worktree.get('base'))
         except asyncio.CancelledError:
-            self._preparation_failed(sid, turn, 'stopped')
+            self._preparation_failed(sid, turn, 'stopped', quick_turn=bool(config.get('_quickTurn')), prompt=prompt)
             return
         except Exception as exc:
             code = exc.code if isinstance(exc, PrError) else 'WORKTREE_FAILED'
             message = exc.message if isinstance(exc, PrError) else 'Unable to prepare the task worktree.'
-            self._preparation_failed(sid, turn, 'error', code, message)
+            self._preparation_failed(sid, turn, 'error', code, message, quick_turn=bool(config.get('_quickTurn')), prompt=prompt)
             return
         return await self._run_in_workspace(sid, prompt, args, {**env, 'BOXFOX_PR_WORKTREE': record['worktree']},
                                             record['worktree'], adapter, turn, config)
 
-    def _preparation_failed(self, sid, turn, status, code=None, message='Unable to prepare the task PR worktree.'):
+    def _preparation_failed(self, sid, turn, status, code=None, message='Unable to prepare the task PR worktree.',
+                            *, quick_turn=False, prompt=''):
         store = self.runtime.store
+        if quick_turn:
+            _append_carry(store, sid, _format_carry_line(prompt, '', status))
         store.save(sid, store.get(sid)['messages'], status)
-        store.emit(sid, 'turn_end', {'turnId': turn, 'step': 1, 'status': status, 'durationMs': 0})
+        turn_end_data = {'turnId': turn, 'step': 1, 'status': status, 'durationMs': 0}
+        if quick_turn:
+            turn_end_data['contextMode'] = 'quick'
+        store.emit(sid, 'turn_end', turn_end_data)
         if code:
             store.emit(sid, 'error', {'code': code, 'message': message, 'error': message})
         else:
@@ -378,6 +785,9 @@ class CliRunner:
         size = 0
         store = self.runtime.store
         bridge = binding = None
+        quick_turn = bool(config.get('_quickTurn'))
+        stderr_lines: deque[str] = deque(maxlen=STDERR_TAIL_LIMIT)
+        event_error_lines: deque[str] = deque(maxlen=STDERR_TAIL_LIMIT)
 
         def emit(kind, data):
             if kind in ('child', 'child_event'):
@@ -398,21 +808,29 @@ class CliRunner:
 
         def remember_session():
             init_cmds = getattr(adapter, 'init_commands', None)
-            if adapter.session_id or init_cmds:
+            acp_cmds = getattr(adapter, 'available_commands', None) if not quick_turn else None
+            save_session = bool(adapter.session_id) and not quick_turn
+            if save_session or init_cmds or acp_cmds is not None:
                 current = store.get(sid)['config']
-                sessions = current.setdefault('cliAgentState', {}).setdefault('sessions', {})
-                scopes = current['cliAgentState'].setdefault('sessionPrModes', {})
+                state_cfg = current.setdefault('cliAgentState', {})
                 changed = False
-                if adapter.session_id and (
-                        sessions.get(config['route']['cli']) != adapter.session_id
-                        or scopes.get(config['route']['cli']) != bool(config.get('prMode'))):
-                    sessions[config['route']['cli']] = adapter.session_id
-                    scopes[config['route']['cli']] = bool(config.get('prMode'))
-                    changed = True
+                if save_session:
+                    sessions = state_cfg.setdefault('sessions', {})
+                    scopes = state_cfg.setdefault('sessionPrModes', {})
+                    if (sessions.get(config['route']['cli']) != adapter.session_id
+                            or scopes.get(config['route']['cli']) != bool(config.get('prMode'))):
+                        sessions[config['route']['cli']] = adapter.session_id
+                        scopes[config['route']['cli']] = bool(config.get('prMode'))
+                        changed = True
                 if init_cmds:
-                    cmds = current['cliAgentState'].setdefault('commands', {})
+                    cmds = state_cfg.setdefault('commands', {})
                     if cmds.get(config['route']['cli']) != init_cmds:
                         cmds[config['route']['cli']] = init_cmds
+                        changed = True
+                if acp_cmds is not None:
+                    acp_map = state_cfg.setdefault('acpCommands', {})
+                    if acp_map.get(config['route']['cli']) != acp_cmds:
+                        acp_map[config['route']['cli']] = list(acp_cmds)
                         changed = True
                 if changed:
                     store.update_config(sid, current)
@@ -429,15 +847,24 @@ class CliRunner:
                 size += len(line)
                 if size > self.output_limit or len(line) > self.line_limit:
                     raise CliAgentError('CLI_AGENT_OUTPUT_LIMIT', 'CLI output exceeds the limit.')
-                if not parse or not line.strip():
+                if not parse:
+                    for part in line.decode('utf-8', errors='replace').splitlines():
+                        cleaned = _clean_diag_line(part)
+                        if cleaned:
+                            stderr_lines.append(cleaned)
+                    continue
+                if not line.strip():
                     continue
                 try:
                     value = json.loads(line)
                     if not isinstance(value, dict):
                         raise ValueError()
+                    for diag in _event_error_lines(value):
+                        event_error_lines.append(diag)
                     for kind, data in adapter.feed(value):
                         if kind == 'usage':
-                            data = {'usage': data, 'target': {'cli': config['route']['cli']}}
+                            target = {'cli': config['route']['cli'], **({'contextMode': 'quick'} if quick_turn else {})}
+                            data = {'usage': data, 'target': target}
                         emit(kind, data)
                     remember_session()
                 except (json.JSONDecodeError, UnicodeDecodeError):
@@ -455,10 +882,14 @@ class CliRunner:
             if supports_mcp(config['route']['cli'], config.get('_cliVersion')):
                 from ..delegation.service import service_for
                 bridge = TurnBridge(service_for(self.runtime))
-                binding = await bridge.bind(sid, mode=config.get('_cliMode', 'ask'), workspace=cwd)
+                canvas_on = config.get('_canvasLevel', 'off') != 'off'
+                visuals_on = bool(config.get('_visualTools', False))
+                binding = await bridge.bind(sid, mode=config.get('_cliMode', 'ask'), workspace=cwd,
+                                            canvas=canvas_on, visuals=visuals_on)
                 launch_args, launch_env = cli_config(config['route']['cli'], args, env, binding,
                                                      version=config.get('_cliVersion'),
-                                                     timeout=min(self.timeout, config.get('deadlineSeconds', self.timeout)))
+                                                     timeout=min(self.timeout, config.get('deadlineSeconds', self.timeout)),
+                                                     canvas=canvas_on, visuals=visuals_on)
             options = {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == 'nt' else {'start_new_session': True}
             # Shells export PWD; Node-based CLIs (OpenCode) trust it over the real cwd, so
             # an inherited value would run the agent in the harness's folder instead.
@@ -489,10 +920,11 @@ class CliRunner:
                 pass
             process.stdin.close()
             await asyncio.gather(*readers, process.wait())
-            if process.returncode:
-                raise CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {process.returncode}.')
-            if adapter.failed:
-                raise CliAgentError('CLI_AGENT_FAILED', 'CLI reported that the turn failed.')
+            cli_error = _classify_cli_failure(
+                config['route']['cli'], process.returncode, adapter.failed, stderr_lines, event_error_lines,
+            )
+            if cli_error is not None:
+                raise cli_error
             if not adapter.completed and getattr(adapter, 'completes_on_clean_exit', False):
                 # Some CLIs (OpenCode v2) end the JSON stream without a finish event; a clean
                 # exit with no reported failure is the end of the turn.
@@ -505,6 +937,29 @@ class CliRunner:
 
         try:
             timeout = min(self.timeout, config.get('deadlineSeconds', self.timeout))
+            from .context import should_auto_compact
+            current_cfg = store.get(sid)['config']
+            current_state = current_cfg.get('cliAgentState') or {}
+            cli_name = config['route']['cli']
+            if should_auto_compact(
+                store,
+                sid,
+                cli_name,
+                current_state,
+                slash_turn=bool(config.get('_slashTurn')),
+                quick_turn=quick_turn,
+                resume_id=config.get('_cliResumeId') or '',
+            ):
+                try:
+                    await self.compact_main_session(sid, auto=True, _in_turn=True, _cwd=cwd)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    detail = exc.message if isinstance(exc, CliAgentError) else 'Automatic context compaction failed.'
+                    emit('notice', {
+                        'code': 'AUTO_COMPACT_FAILED',
+                        'text': f'Auto-compaction failed ({detail}); continuing turn without compacting.',
+                    })
             await asyncio.wait_for(execute(), timeout)
         except asyncio.CancelledError:
             status = 'stopped'
@@ -528,12 +983,53 @@ class CliRunner:
             self.processes.pop(sid, None)
             if bridge is not None and binding is not None:
                 await bridge.revoke(binding)
+            try:
+                from ..design_mock import release_locks
+                release_locks(self.runtime.store, sid)
+            except Exception:
+                pass
             delegation = getattr(self.runtime, 'delegation_service', None)
             if delegation is not None and status != 'completed':
                 await delegation.stop_children(sid)
             if bridge is not None:
                 await bridge.close()
             remember_session()
+            if not quick_turn:
+                from .context import (
+                    acp_base_key, clear_breakdown_cache, estimate_acp_breakdown, record_context_snapshot,
+                )
+                cli_name = config['route']['cli']
+                if cli_name == 'claude':
+                    clear_breakdown_cache(sid)
+                if status == 'completed' and isinstance(adapter.context, dict):
+                    ctx = adapter.context
+                    breakdown = None
+                    base_key = None
+                    first_usage = None
+                    if ctx.get('source') == 'acp':
+                        base_key = acp_base_key(cli_name, config['route'].get('modelId'))
+                        # The base (system + tools) is only the first context size of a NEW CLI session: on a
+                        # resumed session the first size already holds the whole conversation.
+                        first_usage = getattr(adapter, 'first_usage_used', None) if not config.get('_cliResumeId') else None
+                        stored_base = ((store.get(sid)['config'].get('cliAgentState') or {}).get('contextBase') or {}).get(base_key)
+                        eff_base = stored_base if isinstance(stored_base, int) and stored_base > 0 else first_usage
+                        breakdown = estimate_acp_breakdown(
+                            ctx['used'], eff_base, config.get('_contextAddons'),
+                        )
+                    ctx_payload = record_context_snapshot(
+                        store, sid,
+                        used=ctx['used'],
+                        limit=ctx['limit'],
+                        exact=bool(ctx.get('exact', True)),
+                        source=ctx['source'],
+                        cli=ctx['cli'],
+                        breakdown=breakdown,
+                        base_key=base_key,
+                        first_usage_used=first_usage,
+                    )
+                    emit('context', ctx_payload)
+            if quick_turn:
+                _append_carry(store, sid, _format_carry_line(prompt, adapter.step_text or adapter.text, status))
             messages = store.get(sid)['messages']
             if adapter.text:
                 messages.append({'role': 'assistant', 'content': adapter.text})
@@ -542,15 +1038,28 @@ class CliRunner:
                 if adapter.step_text:
                     emit('assistant', {'text': adapter.step_text, 'final': True})
             store.save(sid, messages, status)
-            emit('turn_end', {'turnId': turn, 'step': 1, 'status': status,
-                              'durationMs': int((time.monotonic() - started) * 1000)})
+            from .wake import promises_followup
+            if (status == 'completed' and promises_followup(adapter.step_text or adapter.text)
+                    and self.wakes.activity.get(sid, 0) == config.get('_wakeActivity', 0)):
+                emit('wake_missing', {'turnId': turn, 'text': adapter.step_text or adapter.text})
+            turn_end_data = {'turnId': turn, 'step': 1, 'status': status,
+                             'durationMs': int((time.monotonic() - started) * 1000)}
+            if quick_turn:
+                turn_end_data['contextMode'] = 'quick'
+            emit('turn_end', turn_end_data)
             if failure:
                 emit('error', {'code': failure[0], 'message': failure[1], 'error': failure[1]})
             else:
                 emit('finish', {'status': status})
         return status
 
+    async def compact_main_session(self, sid, *, auto=False, _in_turn=False, _cwd=None):
+        """Compact the task's main CLI session in place (never changing its stored resume id)."""
+        from .context import compact_main_session as _compact_main_session
+        return await _compact_main_session(self, sid, auto=auto, _in_turn=_in_turn, _cwd=_cwd)
+
     async def stop(self, sid):
+        self.wakes.cancel_session(sid, by='stop')
         delegation = getattr(self.runtime, 'delegation_service', None)
         if delegation is not None:
             await delegation.stop_children(sid)
@@ -582,7 +1091,7 @@ class CliRunner:
         if not locked or not resume:
             raise CliAgentError('CLI_TERMINAL_NO_SESSION', 'Send a first message with a CLI agent; then this task '
                                                            'can open in the terminal.', 409)
-        if session['status'] in ('running', 'awaiting_decision') or sid in self.tasks:
+        if session['status'] in ('running', 'awaiting_decision') or sid in self.tasks or sid in self.compacting:
             raise CliAgentError('SESSION_BUSY', 'Wait until the reply finishes, then open the terminal.', 409)
         scanner = self._scanner()
         try:
@@ -621,9 +1130,12 @@ class CliRunner:
         from ..delegation.mcp_bridge import TurnBridge, cli_config, supports_mcp
         if supports_mcp(locked, version):
             from ..delegation.service import service_for
+            from ..visuals.gate import get_visual_mode
+            visuals_on = get_visual_mode(self.runtime.store, sid) != 'off'
             bridge = TurnBridge(service_for(self.runtime))
-            binding = await bridge.bind(sid, mode=mode, workspace=cwd)
-            args, env = cli_config(locked, args, env, binding, version=version, timeout=self.timeout)
+            binding = await bridge.bind(sid, mode=mode, workspace=cwd, canvas=True, visuals=visuals_on)
+            args, env = cli_config(locked, args, env, binding, version=version, timeout=self.timeout,
+                                   canvas=True, visuals=visuals_on)
             self.terminals[sid] = (bridge, binding)
         config = self.runtime.store.get(sid)['config']
         if route.get('cli') == locked:
@@ -656,6 +1168,8 @@ class CliRunner:
                 self.runtime.store.emit(sid, 'cli_terminal', {'open': False})
 
     async def close(self):
+        await self.wakes.close()
+        await self.jobs.close()
         for sid in list(self.terminals):
             await self.close_terminal(sid, quiet=True)
         for sid in list(self.tasks):

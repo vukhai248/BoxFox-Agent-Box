@@ -832,6 +832,17 @@ def create_app(runtime):
     from .routes_pull_requests import register as register_pr; register_pr(app, runtime)
     from .routes_delegation import register as register_delegation
     register_delegation(app, runtime)
+    from .routes_design_mock import register as register_design_mock
+    register_design_mock(app, runtime)
+    from .routes_wake import register as register_wake
+    register_wake(app, runtime)
+    from .routes_context import register as register_context; register_context(app, runtime)
+    from .routes_visuals import register as register_visuals; register_visuals(app, runtime, hub)
+
+    async def start_cli_jobs(app):
+        await routes_cli_agents.runner_for(runtime).start()
+
+    app.on_startup.append(start_cli_jobs)
     app.on_cleanup.append(close)
     return app
 

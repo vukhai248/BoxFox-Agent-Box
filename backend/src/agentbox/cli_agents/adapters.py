@@ -50,6 +50,7 @@ class Adapter:
         # Text since the last tool call: what the app shows as the current step.
         self.step_text = ''
         self.usage: dict | None = None
+        self.context: dict[str, Any] | None = None
         self.failed = False
         self.error = ''
         self.completed = False
@@ -225,6 +226,67 @@ class ClaudeAdapter(Adapter):
         self.cli_version: str | None = None
         self.init_commands: dict[str, Any] | None = None
         self._local_command_seen = False
+
+    def _context_window(self, event: dict) -> int | None:
+        model_usage = _obj(event.get('modelUsage'))
+        if not model_usage:
+            return None
+        if self._model_id and isinstance(model_usage.get(self._model_id), dict):
+            cw = _count(model_usage[self._model_id].get('contextWindow'))
+            if cw > 0:
+                return cw
+        best_cw: int | None = None
+        best_tokens = -1
+        for entry in model_usage.values():
+            if not isinstance(entry, dict):
+                continue
+            cw = _count(entry.get('contextWindow'))
+            if cw <= 0:
+                continue
+            tokens = (
+                _count(entry.get('inputTokens'))
+                + _count(entry.get('cacheReadInputTokens'))
+                + _count(entry.get('cacheCreationInputTokens'))
+            )
+            if tokens > best_tokens:
+                best_tokens = tokens
+                best_cw = cw
+        return best_cw
+
+    def _capture_context(self, event: dict) -> None:
+        limit = self._context_window(event)
+        if not limit:
+            return
+        usage = _obj(event.get('usage'))
+        iterations = usage.get('iterations')
+        used: int | None = None
+        exact = True
+        if isinstance(iterations, list):
+            iter_dicts = [item for item in iterations if isinstance(item, dict)]
+            if iter_dicts:
+                last = iter_dicts[-1]
+                used = (
+                    _count(last.get('input_tokens'))
+                    + _count(last.get('cache_read_input_tokens'))
+                    + _count(last.get('cache_creation_input_tokens'))
+                )
+        elif usage:
+            total_in = (
+                _count(usage.get('input_tokens'))
+                + _count(usage.get('cache_read_input_tokens'))
+                + _count(usage.get('cache_creation_input_tokens'))
+            )
+            if total_in > 0:
+                used = total_in
+                exact = event.get('num_turns') in (None, 1)
+        if used is not None:
+            self.context = {
+                'used': used,
+                'limit': limit,
+                'exact': exact,
+                'source': 'claude',
+                'cli': 'claude',
+            }
 
     def _capture_init(self, event: dict) -> None:
         raw_cmds = event.get('slash_commands')
@@ -447,6 +509,7 @@ class ClaudeAdapter(Adapter):
             if event.get('is_error') or event.get('subtype') != 'success':
                 return self._failure()
             self.completed = not self.failed
+            self._capture_context(event)
             events = []
             if self._local_command_seen or (
                 isinstance(event.get('local_command'), str) and event.get('num_turns') == 0
@@ -653,6 +716,8 @@ class AcpAdapter(Adapter):
         self._edit_metadata: dict[str, dict[str, Any]] = {}
         # OpenCode 2 cannot be held to a narrower mode: its own config allows tools without asking.
         self._full_only = cli == 'opencode'
+        self.first_usage_used: int | None = None
+        self.available_commands: list[str] | None = None
 
     def _check(self, mode: str) -> None:
         self._mode(mode)
@@ -708,6 +773,33 @@ class AcpAdapter(Adapter):
             return []
         update = _obj(event.get('update'))
         what = update.get('sessionUpdate')
+        if what == 'usage_update':
+            used = update.get('used')
+            size = update.get('size')
+            if (isinstance(used, int) and not isinstance(used, bool) and used >= 0
+                    and isinstance(size, int) and not isinstance(size, bool) and size > 0):
+                if self.first_usage_used is None and used > 0:
+                    self.first_usage_used = used
+                self.context = {
+                    'used': used,
+                    'limit': size,
+                    'exact': True,
+                    'source': 'acp',
+                    'cli': self.cli,
+                }
+            return []
+        if what == 'available_commands_update':
+            raw_cmds = update.get('availableCommands')
+            if not isinstance(raw_cmds, list):
+                raw_cmds = update.get('commands')
+            if isinstance(raw_cmds, list):
+                names: list[str] = []
+                for item in raw_cmds:
+                    name = item.get('name') if isinstance(item, dict) else (item if isinstance(item, str) else None)
+                    if isinstance(name, str) and name.strip():
+                        names.append(name.strip().lstrip('/'))
+                self.available_commands = names
+            return []
         if what in ('agent_message_chunk', 'agent_thought_chunk'):
             thought = what == 'agent_thought_chunk'
             return self._text(f"{'t' if thought else 'm'}{self._segment}", _acp_text(update.get('content')),

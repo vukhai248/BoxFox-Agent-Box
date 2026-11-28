@@ -17,6 +17,7 @@ import aiohttp
 
 # MCP tool name -> desktop endpoint tool.
 TOOL_NAMES = {
+    'browser_viewport': 'viewport',
     'browser_snapshot': 'snapshot',
     'browser_find': 'find',
     'browser_read_text': 'read_text',
@@ -57,6 +58,12 @@ _AT = {'type': 'object', 'properties': {'x': {'type': 'number', 'minimum': 0, 'm
        'required': ['x', 'y'], 'additionalProperties': False}
 
 TOOLS = [
+    {'name': 'browser_viewport',
+     'description': ('Lay the page out at a desktop width (scaled to fit the pane), the pane\'s own width, '
+                     'or a phone width. Use desktop when a page looks squeezed or cut off.'),
+     'inputSchema': {'type': 'object', 'properties': {
+         'width': {'type': 'string', 'enum': ['auto', 'desktop', 'pane', 'mobile']}},
+         'required': ['width'], 'additionalProperties': False}},
     {'name': 'browser_snapshot',
      'description': ("Read the page open in this task's BoxFox browser as an outline of roles, names and states, "
                      'e.g. `- button "Save" [ref=e12] [disabled]`. Elements you can act on carry a ref. '
@@ -178,6 +185,7 @@ PROMPT_HINT = ("To look at or use a web page, use the BoxFox browser_* tools (th
                'the owner can see): browser_snapshot gives roles, names and refs; act with browser_click / '
                'browser_type on those refs and read what changed instead of taking screenshots. On a canvas, '
                'browser_canvas_text gives the positions of what it draws. '
+               'Use browser_viewport width: desktop if a page looks squeezed or cut off. '
                + UNTRUSTED)
 
 TIMEOUT_SECONDS = 40
@@ -206,6 +214,8 @@ def _clean_args(name, arguments):
     allowed = TOOLS[[t['name'] for t in TOOLS].index(name)]['inputSchema']['properties']
     if not isinstance(arguments, dict) or set(arguments) - set(allowed):
         raise ValueError('unexpected arguments')
+    if name == 'browser_viewport' and arguments.get('width') not in ('auto', 'desktop', 'pane', 'mobile'):
+        raise ValueError('Invalid viewport width')
     return arguments
 
 

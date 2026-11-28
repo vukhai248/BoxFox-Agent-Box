@@ -1,0 +1,409 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>2. Chi tiết món (Product Detail)</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  background-color: #F8F5F0;
+  color: #2D231E;
+  -webkit-font-smoothing: antialiased;
+}
+:root {
+  --primary: #4A2810;
+  --primary-light: #7B4B28;
+  --accent: #C97A3E;
+  --accent-light: #FCE8D5;
+  --bg-cream: #F8F5F0;
+  --card-bg: #FFFFFF;
+  --text-main: #231815;
+  --text-muted: #8C7A70;
+  --border-color: #EFE7DE;
+  --badge-bg: #EEDCC9;
+  --danger: #E0533C;
+}
+.app-container {
+  width: 100%;
+  max-width: 390px;
+  min-height: 844px;
+  margin: 0 auto;
+  background: #F8F5F0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.card {
+  background: #FFFFFF;
+  border-radius: 18px;
+  box-shadow: 0 4px 16px rgba(74, 40, 16, 0.05);
+  border: 1px solid #EFE7DE;
+}
+.btn-primary {
+  background: #4A2810;
+  color: #FFFFFF;
+  font-weight: 600;
+  border-radius: 9999px;
+  padding: 14px 20px;
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  width: 100%;
+}
+.badge-tag {
+  background: #F4E8DC;
+  color: #7B4B28;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 12px;
+  display: inline-block;
+}
+</style>
+</head>
+<body>
+<div class="app-container" style="padding-bottom: 100px;" data-bf-id="n1">
+  
+  <div id="hero-section" style="position: relative; width: 100%; height: 290px; background: linear-gradient(145deg, #3A1D0A 0%, #633618 55%, #8D532B 100%); display: flex; align-items: center; justify-content: center; overflow: hidden;" data-bf-id="n2">
+    
+    <div style="position: absolute; width: 260px; height: 260px; border-radius: 50%; background: radial-gradient(circle, rgba(201,122,62,0.32) 0%, rgba(201,122,62,0) 70%); top: 18px; left: 65px;" data-bf-id="n3"></div>
+    <div style="position: absolute; width: 180px; height: 180px; border-radius: 50%; border: 1px dashed rgba(252,232,213,0.18); top: 55px; left: 105px;" data-bf-id="n4"></div>
+
+    
+    <div style="position: absolute; top: 0; left: 0; right: 0; padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; z-index: 10;" data-bf-id="n5">
+      <button onclick="this.style.transform='scale(0.95)'; setTimeout(()=&gt;this.style.transform='scale(1)', 120)" style="width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,0.18); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; color: #FFF; cursor: pointer;" aria-label="Quay lại" data-bf-id="n6">
+        <svg width="20" height="20" viewbox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" data-bf-id="n7"><path d="M15 18l-6-6 6-6" data-bf-id="n8"></path></svg>
+      </button>
+      <div style="display: flex; gap: 10px;" data-bf-id="n9">
+        <button id="fav-btn" onclick="const liked = this.getAttribute('data-liked') === 'true'; this.setAttribute('data-liked', !liked); this.querySelector('svg').setAttribute('fill', !liked ? '#E0533C' : 'none'); this.querySelector('svg').setAttribute('stroke', !liked ? '#E0533C' : 'currentColor');" data-liked="true" style="width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,0.18); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; color: #FFF; cursor: pointer;" aria-label="Yêu thích" data-bf-id="n10">
+          <svg width="19" height="19" viewbox="0 0 24 24" fill="#E0533C" stroke="#E0533C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-bf-id="n11"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" data-bf-id="n12"></path></svg>
+        </button>
+        <button style="width: 38px; height: 38px; border-radius: 50%; background: rgba(255,255,255,0.18); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.25); display: flex; align-items: center; justify-content: center; color: #FFF; cursor: pointer;" aria-label="Chia sẻ" data-bf-id="n13">
+          <svg width="18" height="18" viewbox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-bf-id="n14"><circle cx="18" cy="5" r="3" data-bf-id="n15"></circle><circle cx="6" cy="12" r="3" data-bf-id="n16"></circle><circle cx="18" cy="19" r="3" data-bf-id="n17"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49" data-bf-id="n18"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49" data-bf-id="n19"></line></svg>
+        </button>
+      </div>
+    </div>
+
+    
+    <div style="position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; margin-top: 12px;" data-bf-id="n20">
+      <svg width="160" height="185" viewbox="0 0 160 185" fill="none" xmlns="http://www.w3.org/2000/svg" data-bf-id="n21">
+        
+        <ellipse cx="80" cy="172" rx="52" ry="8" fill="rgba(0,0,0,0.32)" data-bf-id="n22"></ellipse>
+        
+        <path d="M98 14L86 65" stroke="#C97A3E" stroke-width="8" stroke-linecap="round" data-bf-id="n23"></path>
+        <path d="M98 14L86 65" stroke="#FCE8D5" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 4" data-bf-id="n24"></path>
+        
+        <path d="M38 56H122L112 160C111.4 166.2 106.2 171 100 171H60C53.8 171 48.6 166.2 48 160L38 56Z" fill="#3B1E0D" stroke="#F8F5F0" stroke-width="2.5" data-bf-id="n25"></path>
+        
+        <path d="M41 86C58 92 72 82 88 88C102 93 111 87 119 86L113 158C112.5 163.5 108 168 102 168H58C52 168 47.5 163.5 47 158L41 86Z" fill="#4A2810" data-bf-id="n26"></path>
+        <path d="M40 72C56 78 68 68 85 74C101 79 112 73 120 72L118 94C106 98 92 90 76 95C60 100 49 94 42 93L40 72Z" fill="#9E6236" data-bf-id="n27"></path>
+        
+        <path d="M35 54C35 41 55 32 80 32C105 32 125 41 125 54C125 60 122 65 119 72C106 76 95 69 80 74C65 78 53 70 40 72C37 65 35 60 35 54Z" fill="#FFFDF9" data-bf-id="n28"></path>
+        
+        <path d="M52 49C63 45 75 52 88 47C97 44 104 49 109 48" stroke="#C97A3E" stroke-width="2.5" stroke-linecap="round" data-bf-id="n29"></path>
+        <circle cx="66" cy="43" r="1.8" fill="#7B4B28" data-bf-id="n30"></circle>
+        <circle cx="75" cy="41" r="1.4" fill="#C97A3E" data-bf-id="n31"></circle>
+        <circle cx="84" cy="44" r="2" fill="#7B4B28" data-bf-id="n32"></circle>
+        <circle cx="94" cy="42" r="1.5" fill="#C97A3E" data-bf-id="n33"></circle>
+        <circle cx="60" cy="53" r="1.5" fill="#C97A3E" data-bf-id="n34"></circle>
+        
+        <rect x="54" y="102" width="18" height="16" rx="4" transform="rotate(-12 54 102)" fill="rgba(255,255,255,0.16)" stroke="rgba(255,255,255,0.28)" stroke-width="1.2" data-bf-id="n35"></rect>
+        <rect x="84" y="110" width="19" height="17" rx="4" transform="rotate(15 84 110)" fill="rgba(255,255,255,0.14)" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" data-bf-id="n36"></rect>
+        
+        <path d="M43 112H117L114 142H46L43 112Z" fill="#C97A3E" data-bf-id="n37"></path>
+        <circle cx="80" cy="127" r="9" fill="#FFF8F0" data-bf-id="n38"></circle>
+        <path d="M77 127C77 124.5 80 123 80 123C80 123 83 124.5 83 127C83 129.5 80 131 80 131C80 131 77 129.5 77 127Z" fill="#4A2810" data-bf-id="n39"></path>
+      </svg>
+    </div>
+
+    
+    <div style="position: absolute; bottom: 28px; right: 18px; background: rgba(35, 24, 21, 0.72); backdrop-filter: blur(6px); color: #FCE8D5; padding: 5px 11px; border-radius: 999px; font-size: 11px; font-weight: 600; display: flex; align-items: center; gap: 5px; border: 1px solid rgba(252,232,213,0.2);" data-bf-id="n40">
+      <span data-bf-id="n41">🔥 Bán chạy #1 tuần này</span>
+    </div>
+  </div>
+<div id="product-info-section" style="margin-top: -20px; border-radius: 24px 24px 0 0; background: #F8F5F0; position: relative; z-index: 5; padding: 20px 16px 8px 16px;" data-bf-id="n42">
+    <div class="card" style="padding: 16px;" data-bf-id="n43">
+      <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 8px;" data-bf-id="n44">
+        <div data-bf-id="n45">
+          <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;" data-bf-id="n46">
+            <span class="badge-tag" style="background: #FCE8D5; color: #C97A3E; font-weight: 700;" data-bf-id="n47">★ Đặc sản Huế</span>
+            <span class="badge-tag" data-bf-id="n48">Cà phê Phin</span>
+          </div>
+          <h1 style="font-size: 20px; font-weight: 800; color: #231815; line-height: 1.25;" data-bf-id="n49">Cà Phê Muối Đặc Biệt</h1>
+        </div>
+        <div style="text-align: right; flex-shrink: 0;" data-bf-id="n50">
+          <div id="display-unit-price" style="font-size: 20px; font-weight: 800; color: #C97A3E;" data-bf-id="n51">49.000đ</div>
+          <div style="font-size: 12px; color: #8C7A70; text-decoration: line-through;" data-bf-id="n52">55.000đ</div>
+        </div>
+      </div>
+
+      
+      <div style="display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px dashed #EFE7DE; border-bottom: 1px dashed #EFE7DE; margin: 10px 0; font-size: 12px; color: #6E5D53;" data-bf-id="n53">
+        <div style="display: flex; align-items: center; gap: 4px; font-weight: 600; color: #231815;" data-bf-id="n54">
+          <span style="color: #F59E0B; font-size: 14px;" data-bf-id="n55">★</span> 4.9 <span style="color: #8C7A70; font-weight: 400;" data-bf-id="n56">(328 đánh giá)</span>
+        </div>
+        <span style="color: #DFD3C8;" data-bf-id="n57">•</span>
+        <div data-bf-id="n58">Đã bán <strong data-bf-id="n59">1,2k+</strong></div>
+        <span style="color: #DFD3C8;" data-bf-id="n60">•</span>
+        <div data-bf-id="n61">185 kcal</div>
+      </div>
+
+      
+      <p style="font-size: 13px; line-height: 1.55; color: #5C4D44;" data-bf-id="n62">
+        Sự kết hợp hoàn hảo giữa cốt cà phê Robusta Đắk Lắk đậm đà ủ phin truyền thống và lớp kem muối biển đánh bông mịn màng, béo ngậy vị caramel mặn dịu đầy cuốn hút.
+      </p>
+    </div>
+  </div><div id="options-section" style="padding: 4px 16px; display: flex; flex-direction: column; gap: 12px;" data-bf-id="n63">
+    
+    <div class="card" style="padding: 15px 16px;" data-bf-id="n64">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;" data-bf-id="n65">
+        <div data-bf-id="n66">
+          <span style="font-size: 14px; font-weight: 700; color: #231815;" data-bf-id="n67">Chọn kích cỡ (Size)</span>
+          <span style="display: block; font-size: 11px; color: #8C7A70; margin-top: 2px;" data-bf-id="n68">Bắt buộc • Chọn 1</span>
+        </div>
+        <span class="badge-tag" style="background: #FCE8D5; color: #C97A3E;" data-bf-id="n69">Bắt buộc</span>
+      </div>
+      <div id="size-group" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;" data-bf-id="n70">
+        <button type="button" onclick="selectSize(this, 0)" data-size="S" data-extra="0" style="padding: 10px 8px; border-radius: 14px; border: 1.5px solid #EFE7DE; background: #FAF7F4; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; transition: all 0.15s;" data-bf-id="n71">
+          <span style="font-size: 13px; font-weight: 700; color: #231815;" data-bf-id="n72">Nhỏ (S)</span>
+          <span style="font-size: 11px; color: #8C7A70;" data-bf-id="n73">350ml • +0đ</span>
+        </button>
+        <button type="button" onclick="selectSize(this, 6000)" data-size="M" data-extra="6000" style="padding: 10px 8px; border-radius: 14px; border: 1.5px solid #C97A3E; background: #FCE8D5; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; transition: all 0.15s;" data-bf-id="n74">
+          <span style="font-size: 13px; font-weight: 700; color: #4A2810;" data-bf-id="n75">Vừa (M)</span>
+          <span style="font-size: 11px; color: #7B4B28; font-weight: 600;" data-bf-id="n76">500ml • +6.000đ</span>
+        </button>
+        <button type="button" onclick="selectSize(this, 10000)" data-size="L" data-extra="10000" style="padding: 10px 8px; border-radius: 14px; border: 1.5px solid #EFE7DE; background: #FAF7F4; cursor: pointer; display: flex; flex-direction: column; align-items: center; gap: 3px; transition: all 0.15s;" data-bf-id="n77">
+          <span style="font-size: 13px; font-weight: 700; color: #231815;" data-bf-id="n78">Lớn (L)</span>
+          <span style="font-size: 11px; color: #8C7A70;" data-bf-id="n79">650ml • +10.000đ</span>
+        </button>
+      </div>
+    </div>
+
+    
+    <div class="card" style="padding: 15px 16px; display: flex; flex-direction: column; gap: 14px;" data-bf-id="n80">
+      
+      <div data-bf-id="n81">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px;" data-bf-id="n82">
+          <span style="font-size: 14px; font-weight: 700; color: #231815;" data-bf-id="n83">Lượng đá</span>
+          <span style="font-size: 11px; color: #8C7A70;" data-bf-id="n84">Khuyên dùng: Đá vừa</span>
+        </div>
+        <div id="ice-group" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;" data-bf-id="n85">
+          <button type="button" onclick="selectPill(this, 'ice-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n86">Đá riêng</button>
+          <button type="button" onclick="selectPill(this, 'ice-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n87">Ít đá (50%)</button>
+          <button type="button" onclick="selectPill(this, 'ice-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #C97A3E; background: #FCE8D5; font-size: 12px; font-weight: 700; color: #4A2810; cursor: pointer;" data-bf-id="n88">Vừa (70%)</button>
+          <button type="button" onclick="selectPill(this, 'ice-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n89">Bình thường</button>
+        </div>
+      </div>
+
+      <div style="border-top: 1px dashed #EFE7DE;" data-bf-id="n90"></div>
+
+      
+      <div data-bf-id="n91">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 9px;" data-bf-id="n92">
+          <span style="font-size: 14px; font-weight: 700; color: #231815;" data-bf-id="n93">Độ ngọt (Đường)</span>
+          <span style="font-size: 11px; color: #8C7A70;" data-bf-id="n94">Mặc định: Chuẩn quán</span>
+        </div>
+        <div id="sugar-group" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;" data-bf-id="n95">
+          <button type="button" onclick="selectPill(this, 'sugar-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n96">Ít ngọt (30%)</button>
+          <button type="button" onclick="selectPill(this, 'sugar-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n97">Vừa (70%)</button>
+          <button type="button" onclick="selectPill(this, 'sugar-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #C97A3E; background: #FCE8D5; font-size: 12px; font-weight: 700; color: #4A2810; cursor: pointer;" data-bf-id="n98">Chuẩn (100%)</button>
+          <button type="button" onclick="selectPill(this, 'sugar-group')" style="padding: 8px 4px; border-radius: 10px; border: 1.5px solid #EFE7DE; background: #FAF7F4; font-size: 12px; font-weight: 600; color: #5C4D44; cursor: pointer;" data-bf-id="n99">Thêm sữa</button>
+        </div>
+      </div>
+    </div>
+  </div><div id="topping-section" style="padding: 8px 16px; display: flex; flex-direction: column; gap: 12px;" data-bf-id="n100">
+    
+    <div class="card" style="padding: 15px 16px;" data-bf-id="n101">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;" data-bf-id="n102">
+        <div data-bf-id="n103">
+          <span style="font-size: 14px; font-weight: 700; color: #231815;" data-bf-id="n104">Thêm Topping</span>
+          <span style="display: block; font-size: 11px; color: #8C7A70; margin-top: 2px;" data-bf-id="n105">Tùy chọn • Tối đa 3 loại</span>
+        </div>
+        <span class="badge-tag" data-bf-id="n106">Tùy chọn</span>
+      </div>
+
+      <div id="topping-list" style="display: flex; flex-direction: column;" data-bf-id="n107">
+        
+        <label onclick="toggleTopping(this, 10000)" data-checked="true" data-price="10000" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #F5EFE8; cursor: pointer;" data-bf-id="n108">
+          <div style="display: flex; align-items: center; gap: 10px;" data-bf-id="n109">
+            <div class="chk-box" style="width: 20px; height: 20px; border-radius: 6px; background: #C97A3E; border: 1.5px solid #C97A3E; display: flex; align-items: center; justify-content: center; color: #FFF; font-size: 12px; font-weight: 800;" data-bf-id="n110">✓</div>
+            <div data-bf-id="n111">
+              <div style="font-size: 13px; font-weight: 600; color: #231815;" data-bf-id="n112">Lớp Kem Muối Gấp Đôi</div>
+              <div style="font-size: 11px; color: #C97A3E; font-weight: 600;" data-bf-id="n113">Best-seller đi kèm</div>
+            </div>
+          </div>
+          <span style="font-size: 13px; font-weight: 700; color: #4A2810;" data-bf-id="n114">+10.000đ</span>
+        </label>
+
+        
+        <label onclick="toggleTopping(this, 8000)" data-checked="false" data-price="8000" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #F5EFE8; cursor: pointer;" data-bf-id="n115">
+          <div style="display: flex; align-items: center; gap: 10px;" data-bf-id="n116">
+            <div class="chk-box" style="width: 20px; height: 20px; border-radius: 6px; background: #FFF; border: 1.5px solid #D5C7B8; display: flex; align-items: center; justify-content: center; color: transparent; font-size: 12px; font-weight: 800;" data-bf-id="n117">✓</div>
+            <div data-bf-id="n118">
+              <div style="font-size: 13px; font-weight: 600; color: #231815;" data-bf-id="n119">Thạch Cà Phê Giòn</div>
+              <div style="font-size: 11px; color: #8C7A70;" data-bf-id="n120">Thơm đậm vị phin</div>
+            </div>
+          </div>
+          <span style="font-size: 13px; font-weight: 600; color: #5C4D44;" data-bf-id="n121">+8.000đ</span>
+        </label>
+
+        
+        <label onclick="toggleTopping(this, 8000)" data-checked="false" data-price="8000" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid #F5EFE8; cursor: pointer;" data-bf-id="n122">
+          <div style="display: flex; align-items: center; gap: 10px;" data-bf-id="n123">
+            <div class="chk-box" style="width: 20px; height: 20px; border-radius: 6px; background: #FFF; border: 1.5px solid #D5C7B8; display: flex; align-items: center; justify-content: center; color: transparent; font-size: 12px; font-weight: 800;" data-bf-id="n124">✓</div>
+            <div data-bf-id="n125">
+              <div style="font-size: 13px; font-weight: 600; color: #231815;" data-bf-id="n126">Trân Châu Hoàng Kim</div>
+              <div style="font-size: 11px; color: #8C7A70;" data-bf-id="n127">Dẻo mềm vị đường nâu</div>
+            </div>
+          </div>
+          <span style="font-size: 13px; font-weight: 600; color: #5C4D44;" data-bf-id="n128">+8.000đ</span>
+        </label>
+
+        
+        <label onclick="toggleTopping(this, 12000)" data-checked="false" data-price="12000" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 0 2px 0; cursor: pointer;" data-bf-id="n129">
+          <div style="display: flex; align-items: center; gap: 10px;" data-bf-id="n130">
+            <div class="chk-box" style="width: 20px; height: 20px; border-radius: 6px; background: #FFF; border: 1.5px solid #D5C7B8; display: flex; align-items: center; justify-content: center; color: transparent; font-size: 12px; font-weight: 800;" data-bf-id="n131">✓</div>
+            <div data-bf-id="n132">
+              <div style="font-size: 13px; font-weight: 600; color: #231815;" data-bf-id="n133">Thêm 1 Shot Espresso</div>
+              <div style="font-size: 11px; color: #8C7A70;" data-bf-id="n134">Tăng độ tỉnh táo gấp đôi</div>
+            </div>
+          </div>
+          <span style="font-size: 13px; font-weight: 600; color: #5C4D44;" data-bf-id="n135">+12.000đ</span>
+        </label>
+      </div>
+    </div>
+
+    
+    <div class="card" style="padding: 14px 16px;" data-bf-id="n136">
+      <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 8px;" data-bf-id="n137">
+        <span style="font-size: 13px;" data-bf-id="n138">📝</span>
+        <span style="font-size: 13px; font-weight: 700; color: #231815;" data-bf-id="n139">Ghi chú cho Barista</span>
+        <span style="font-size: 11px; color: #8C7A70;" data-bf-id="n140">(Không bắt buộc)</span>
+      </div>
+      <input type="text" placeholder="Ví dụ: Khuấy đều kem muối trước khi giao, lấy thêm giấy ăn..." style="width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid #EFE7DE; background: #FAF7F4; font-size: 12px; color: #231815; outline: none;" data-bf-id="n141">
+    </div>
+  </div><div id="bottom-action-bar" style="position: fixed; bottom: 0; left: 0; right: 0; max-width: 390px; margin: 0 auto; background: rgba(255, 255, 255, 0.96); backdrop-filter: blur(12px); border-top: 1px solid #EFE7DE; padding: 12px 16px 18px 16px; box-shadow: 0 -6px 24px rgba(74, 40, 16, 0.08); z-index: 20;" data-bf-id="n142">
+    
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 11px; color: #7B4B28;" data-bf-id="n143">
+      <span id="selection-summary" data-bf-id="n144">Size Vừa (M) • Đá 70% • Đường 100% • +1 Topping</span>
+      <span style="font-weight: 700; color: #C97A3E;" data-bf-id="n145">Miễn phí ship đơn từ 99k</span>
+    </div>
+
+    <div style="display: flex; align-items: center; gap: 12px;" data-bf-id="n146">
+      
+      <div style="display: flex; align-items: center; background: #F8F5F0; border: 1.5px solid #EFE7DE; border-radius: 999px; padding: 4px 6px; gap: 10px;" data-bf-id="n147">
+        <button type="button" onclick="changeQty(-1)" style="width: 32px; height: 32px; border-radius: 50%; border: none; background: #FFFFFF; color: #4A2810; font-size: 18px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 4px rgba(0,0,0,0.05);" data-bf-id="n148">−</button>
+        <span id="qty-value" style="font-size: 15px; font-weight: 800; color: #231815; min-width: 18px; text-align: center;" data-bf-id="n149">1</span>
+        <button type="button" onclick="changeQty(1)" style="width: 32px; height: 32px; border-radius: 50%; border: none; background: #C97A3E; color: #FFFFFF; font-size: 18px; font-weight: 700; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(201,122,62,0.3);" data-bf-id="n150">+</button>
+      </div>
+
+      
+      <button id="add-to-cart-btn" type="button" onclick="addToCartFeedback(this)" class="btn-primary" style="flex: 1; padding: 13px 16px; justify-content: space-between; box-shadow: 0 6px 16px rgba(74, 40, 16, 0.25);" data-bf-id="n151">
+        <span style="display: flex; align-items: center; gap: 7px;" data-bf-id="n152">
+          <svg width="18" height="18" viewbox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" data-bf-id="n153"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z" data-bf-id="n154"></path><line x1="3" y1="6" x2="21" y2="6" data-bf-id="n155"></line><path d="M16 10a4 4 0 0 1-8 0" data-bf-id="n156"></path></svg>
+          <span data-bf-id="n157">Thêm vào giỏ</span>
+        </span>
+        <span id="total-price-label" style="background: rgba(255,255,255,0.18); padding: 3px 10px; border-radius: 999px; font-size: 14px; font-weight: 800;" data-bf-id="n158">65.000đ</span>
+      </button>
+    </div>
+  </div><script data-bf-id="n159">
+    var state = {
+      basePrice: 49000,
+      sizeExtra: 6000,
+      sizeName: 'Size Vừa (M)',
+      toppingExtra: 10000,
+      toppingCount: 1,
+      qty: 1
+    };
+
+    function formatVND(num) {
+      return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".") + "đ";
+    }
+
+    function updateTotal() {
+      var unit = state.basePrice + state.sizeExtra + state.toppingExtra;
+      var total = unit * state.qty;
+      var priceLabel = document.getElementById('total-price-label');
+      if (priceLabel) priceLabel.textContent = formatVND(total);
+    }
+
+    function selectSize(btn, extra) {
+      var group = document.getElementById('size-group');
+      var buttons = group.querySelectorAll('button');
+      buttons.forEach(function(b) {
+        b.style.borderColor = '#EFE7DE';
+        b.style.background = '#FAF7F4';
+        b.children[0].style.color = '#231815';
+        b.children[1].style.color = '#8C7A70';
+        b.children[1].style.fontWeight = '400';
+      });
+      btn.style.borderColor = '#C97A3E';
+      btn.style.background = '#FCE8D5';
+      btn.children[0].style.color = '#4A2810';
+      btn.children[1].style.color = '#7B4B28';
+      btn.children[1].style.fontWeight = '600';
+      state.sizeExtra = extra;
+      updateTotal();
+    }
+
+    function selectPill(btn, groupId) {
+      var group = document.getElementById(groupId);
+      var buttons = group.querySelectorAll('button');
+      buttons.forEach(function(b) {
+        b.style.borderColor = '#EFE7DE';
+        b.style.background = '#FAF7F4';
+        b.style.color = '#5C4D44';
+        b.style.fontWeight = '600';
+      });
+      btn.style.borderColor = '#C97A3E';
+      btn.style.background = '#FCE8D5';
+      btn.style.color = '#4A2810';
+      btn.style.fontWeight = '700';
+    }
+
+    function toggleTopping(label, price) {
+      var checked = label.getAttribute('data-checked') === 'true';
+      var next = !checked;
+      label.setAttribute('data-checked', next ? 'true' : 'false');
+      var box = label.querySelector('.chk-box');
+      if (next) {
+        box.style.background = '#C97A3E';
+        box.style.borderColor = '#C97A3E';
+        box.style.color = '#FFF';
+        state.toppingExtra += price;
+        state.toppingCount += 1;
+      } else {
+        box.style.background = '#FFF';
+        box.style.borderColor = '#D5C7B8';
+        box.style.color = 'transparent';
+        state.toppingExtra -= price;
+        state.toppingCount -= 1;
+      }
+      updateTotal();
+    }
+
+    function changeQty(delta) {
+      var next = state.qty + delta;
+      if (next < 1) next = 1;
+      if (next > 20) next = 20;
+      state.qty = next;
+      document.getElementById('qty-value').textContent = next;
+      updateTotal();
+    }
+
+    function addToCartFeedback(btn) {
+      var origBg = btn.style.background;
+      btn.style.background = '#2E6F40';
+      setTimeout(function() {
+        btn.style.background = '#4A2810';
+      }, 600);
+    }
+  </script></div>
+</body>
+</html>

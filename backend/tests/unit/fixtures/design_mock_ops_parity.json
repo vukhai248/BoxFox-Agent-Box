@@ -1,0 +1,77 @@
+{
+  "frameId": "f1",
+  "ops": [
+    {
+      "op": "frame.create",
+      "frame": "f1",
+      "title": "Menu",
+      "width": 390,
+      "head": "<style>.card{padding:8px}</style>"
+    },
+    {
+      "op": "node.insert",
+      "frame": "f1",
+      "anchor": "body",
+      "position": "append",
+      "html": "<header class=\"hdr\"><h1>Roast</h1></header>"
+    },
+    {
+      "op": "node.insert",
+      "frame": "f1",
+      "anchor": "n1",
+      "position": "after",
+      "html": "<section class=\"list\"><div class=\"card\"><h2>Espresso</h2><button type=\"button\" onclick=\"qty(1)\">Add</button></div><input type=\"text\" placeholder=\"Promo\"></section>"
+    },
+    {
+      "op": "node.text",
+      "frame": "f1",
+      "node": "n5",
+      "text": "Double Espresso"
+    },
+    {
+      "op": "node.attrs",
+      "frame": "f1",
+      "node": "n4",
+      "class": "card featured",
+      "style": "background: #fff"
+    },
+    {
+      "op": "input.fill",
+      "frame": "f1",
+      "node": "n7",
+      "value": "BREW20"
+    },
+    {
+      "op": "node.copy",
+      "from": { "frame": "f1", "node": "n5" },
+      "to": { "frame": "f1", "anchor": "n4", "position": "append" }
+    },
+    {
+      "op": "node.insert",
+      "frame": "f1",
+      "anchor": "n1",
+      "position": "prepend",
+      "html": "<span>Open</span>"
+    },
+    {
+      "op": "node.replace",
+      "frame": "f1",
+      "node": "n9",
+      "html": "<span>Daily</span>"
+    },
+    {
+      "op": "node.move",
+      "frame": "f1",
+      "node": "n8",
+      "anchor": "n5",
+      "position": "before"
+    },
+    {
+      "op": "node.remove",
+      "frame": "f1",
+      "node": "n10"
+    }
+  ],
+  "expectedHead": "<style>.card{padding:8px}</style>",
+  "expectedBody": "<header class=\"hdr\" data-bf-id=\"n1\"><h1 data-bf-id=\"n2\">Roast</h1></header><section class=\"list\" data-bf-id=\"n3\"><div class=\"card featured\" data-bf-id=\"n4\" style=\"background: #fff\"><h2 data-bf-id=\"n8\">Double Espresso</h2><h2 data-bf-id=\"n5\">Double Espresso</h2><button type=\"button\" onclick=\"qty(1)\" data-bf-id=\"n6\">Add</button></div><input type=\"text\" placeholder=\"Promo\" data-bf-id=\"n7\" value=\"BREW20\"></section>"
+}

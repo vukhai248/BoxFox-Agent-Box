@@ -9,7 +9,19 @@ import asyncio
 import copy
 import json
 from pathlib import Path
+import re
 import time
+
+
+DELEGATED_WORK_HINT = (
+    'This is a delegated job: do it now with the tools. Do not present a plan or ask for confirmation; '
+    'if blocked, say what blocked you.'
+)
+
+_BLOCKED_REPLY = re.compile(
+    r"(?im)^\s*[#>*_\s-]*blocked\b|\b(?:i am|i'm|we are|we're|this (?:task|job|session) is)\s+"
+    r"(?:(?:currently|still)\s+)?blocked\b|\(blocked\)|\b(?:i|we) (?:cannot|can't|am unable to|are unable to) proceed\b"
+)
 
 
 class DelegateError(ValueError):
@@ -235,7 +247,8 @@ class DelegationService:
         while root_session.get('parent_id'):
             root_session = self._get(root_session['parent_id'])
         root = root_session['id']
-        details = {'parentId': parent_sid, 'rootId': root, 'depth': depth, 'permissionMode': mode, 'noShip': True}
+        details = {'parentId': parent_sid, 'rootId': root, 'depth': depth, 'permissionMode': mode, 'noShip': True,
+                   'helperIndex': len(self.children(root)['children']) + 1}
         worktree = inherited.get('worktree')
         if parent['config'].get('prMode') and not worktree:
             from ..pull_requests.store import PrStore
@@ -265,7 +278,7 @@ class DelegationService:
                           'source': 'delegated', 'startedAt': now, 'updatedAt': now, 'readOnly': True})
         self.store.child_start(sid, parent_sid, 0, 0, 'helper', request['goal'])
         self._emit(node)
-        prompt = request['goal']
+        prompt = DELEGATED_WORK_HINT + '\n\n' + request['goal']
         for key, title in (('context', 'Context'), ('expect', 'Expected output')):
             if request.get(key):
                 prompt += '\n\n' + title + ':\n' + request[key]
@@ -293,7 +306,29 @@ class DelegationService:
         payload = {k: v for k, v in node.items() if k != 'id'}
         self.store.emit(node['parentId'], 'child', payload)
 
+    def _blocked_reason(self, session, node, text):
+        if _BLOCKED_REPLY.search(text):
+            return 'Helper reported being blocked: ' + text[:500]
+        from ..design_mock.store import list_frames, resolve_task_sid
+        root = resolve_task_sid(self.store, session['id'])
+        prompt = node['goal'] + '\n' + '\n'.join(
+            m.get('content', '') for m in session['messages']
+            if m.get('role') == 'user' and isinstance(m.get('content'), str))
+        assigned = [f['id'] for f in list_frames(self.store, root)
+                    if re.search(r'(?<![\w-])' + re.escape(f['id']) + r'(?![\w-])', prompt)]
+        if not assigned:
+            return None
+        # Applied canvas events are authoritative; merely attempting mock_edit is not work.
+        edited = any(e['type'] == 'design_mock' and e['data'].get('kind') in ('ops', 'frame')
+                     and (e['data'].get('agent') or {}).get('id') == session['id']
+                     for e in self.store.events(root, limit=1000000))
+        if not edited:
+            return 'Helper was given canvas frame(s) ' + ', '.join(assigned) + ' but made no applied mock_edit.'
+        return None
+
     def _finish(self, sid):
+        from ..design_mock import release_locks
+        release_locks(self.store, sid)
         node = self._node(sid)
         session = self._get(sid)
         raw = session['status']
@@ -312,11 +347,14 @@ class DelegationService:
         text = next((m.get('content') or '' for m in reversed(session['messages']) if m.get('role') == 'assistant'), '')
         if not isinstance(text, str):
             text = ''
+        reason = self._blocked_reason(session, node, text) if status in ('completed', 'partial') else None
+        if reason:
+            status = 'blocked'
         node.update({'status': status, 'updatedAt': time.time() * 1000,
                      'stepsUsed': steps, 'outputTokens': tokens, 'text': text[:self.TEXT_LIMIT],
                      'truncated': len(text) > self.TEXT_LIMIT})
         if status not in ('completed', 'partial'):
-            node['reason'] = 'Stopped by parent.' if status == 'cancelled' else 'Child did not complete.'
+            node['reason'] = reason or ('Stopped by parent.' if status == 'cancelled' else 'Child did not complete.')
         self._put(node)
         self.store.child_finish(sid, status, node.get('reason'), steps, tokens, len(text))
         self._emit(node)

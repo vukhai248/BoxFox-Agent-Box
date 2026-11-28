@@ -25,7 +25,11 @@ def test_stdio_tool_calls_and_redacted_failure():
                                'params': {'protocolVersion': '2024-11-05'}}, call)
         assert init['result']['capabilities']['tools'] == {}
         listed = await dispatch({'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'}, call)
-        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', 'browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_navigate', 'browser_screenshot', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_drag', 'browser_set_slider', 'browser_pick_option', 'browser_scroll_until', 'browser_upload', 'browser_ask_owner', 'browser_run_code', 'browser_canvas_text', 'browser_site_notes'}
+        assert {t['name'] for t in listed['result']['tools']} == {'delegate_task', 'list_agents', 'child_status', 'todo_write', 'todo_read', 'browser_viewport', 'browser_snapshot', 'browser_find', 'browser_read_text', 'browser_console', 'browser_navigate', 'browser_screenshot', 'browser_click', 'browser_hover', 'browser_type', 'browser_select', 'browser_press', 'browser_scroll', 'browser_drag', 'browser_set_slider', 'browser_pick_option', 'browser_scroll_until', 'browser_upload', 'browser_ask_owner', 'browser_run_code', 'browser_canvas_text', 'browser_site_notes', 'run_background', 'job_status', 'job_stop', 'wake_me', 'cancel_wake'}
+        disabled_mock = await dispatch({'jsonrpc': '2.0', 'id': 20, 'method': 'tools/call', 'params': {
+            'name': 'mock_frames', 'arguments': {}}}, call)
+        assert disabled_mock['error']['code'] == -32602
+        assert 'Canvas tools are disabled' in disabled_mock['error']['message']
         delegated = await dispatch({'jsonrpc': '2.0', 'id': 3, 'method': 'tools/call', 'params': {
             'name': 'delegate_task', 'arguments': {'agent': {'cli': 'codex', 'modelId': 'gpt-6.1-sol',
                                                             'effort': 'high'}, 'goal': 'Find bug', 'wait': False}}}, call)
@@ -254,7 +258,20 @@ def test_cli_config_allows_boxfox_tools_and_waits_for_children():
     assert allowed[:5] == ['mcp__boxfox__delegate_task', 'mcp__boxfox__list_agents', 'mcp__boxfox__child_status',
                            'mcp__boxfox__todo_write', 'mcp__boxfox__todo_read']
     assert 'mcp__boxfox__browser_snapshot' in allowed and 'mcp__boxfox__browser_navigate' in allowed
-    assert args[args.index('--disallowedTools') + 1] == 'TodoWrite'
+    disallowed = args[args.index('--disallowedTools') + 1].split(',')
+    for tool in ('TodoWrite', 'Artifact', 'ArtifactComments', 'ArtifactData'):
+        assert disallowed.count(tool) == 1
+    merged_args, _ = cli_config(
+        'claude',
+        ['claude', '-p', '--disallowedTools', 'Bash(git push:*),Bash(gh pr:*)'],
+        {},
+        binding,
+        timeout=1800,
+    )
+    merged_disallowed = merged_args[merged_args.index('--disallowedTools') + 1].split(',')
+    assert 'Bash(git push:*)' in merged_disallowed and 'Bash(gh pr:*)' in merged_disallowed
+    for tool in ('TodoWrite', 'Artifact', 'ArtifactComments', 'ArtifactData'):
+        assert merged_disallowed.count(tool) == 1
     assert env['MCP_TOOL_TIMEOUT'] == '1800000'
     codex_args, _ = cli_config('codex', ['codex', 'exec'], {}, binding, timeout=1800)
     assert 'mcp_servers.boxfox.tool_timeout_sec=1800' in codex_args

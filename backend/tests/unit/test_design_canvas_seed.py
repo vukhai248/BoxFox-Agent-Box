@@ -350,3 +350,52 @@ def test_directive_route_accepts_a_whole_canvas_note_without_a_target_node(harne
     assert 'vẽ bản đồ dự án lên canvas trống' in block
     assert 'node  (' not in block
     assert 'whole canvas: vẽ bản đồ dự án lên canvas trống' in block
+
+
+def test_delegating_to_design_role_seeds_and_syncs_canvas_in_no_folder_session(harness, monkeypatch):
+    """Giao việc cho subagent `design` ngoài mode (kể cả không có project folder) vẫn vẽ lên canvas."""
+    store, runtime, sid, executor = harness
+
+    async def fake_execute(name, args, session_id=None, **kwargs):
+        if name == 'file_write':
+            return {'is_error': True, 'errorCode': 'PROJECT_REQUIRED', 'content': 'Error: No project'}
+        return {'is_error': False, 'content': 'ok'}
+
+    monkeypatch.setattr(executor, 'execute', fake_execute)
+
+    def fake_start(child_id, prompt):
+        async def _run():
+            child_sess = store.get(child_id)
+            assert 'canvas_draw' in child_sess['config']['tools']
+            # Subagent trả về bản thiết kế Markdown; đồng thời kiểm tra `canvas_draw` gọi trực tiếp từ con
+            await runtime.dispatch(child_sess, 'canvas_draw', {
+                'action': {'type': 'CREATE_NODE', 'node': node('child-hero', title='Hero Card')}
+            })
+            markdown = (
+                "## 1. Màn hình chính Pomodoro\n"
+                "- Đồng hồ đếm ngược 25:00 ở trung tâm\n"
+                "## 2. Thanh điều khiển tác vụ\n"
+                "- Nút Start, Pause, Reset tối giản\n"
+            )
+            store.emit(child_id, 'assistant', {'text': markdown, 'final': True})
+            store.emit(child_id, 'turn_end', {'status': 'completed', 'stepsUsed': 1, 'outputTokens': 50})
+            store.save(child_id, child_sess['messages'], 'completed')
+            return markdown
+        return asyncio.create_task(_run())
+
+    monkeypatch.setattr(runtime, 'start', fake_start)
+
+    result = asyncio.run(runtime.delegate(store.get(sid), {
+        'role': 'design',
+        'goal': 'Thiết kế Pomodoro Timer tối giản',
+    }))
+    assert result['status'] == 'completed'
+    jobs = store.design_jobs_for(sid)
+    assert len(jobs) == 1
+    scene = jobs[0]['state']['canvasScene']
+    node_ids = [n['id'] for n in scene['nodes']]
+    assert 'delegate-brief' in node_ids
+    assert 'child-hero' in node_ids
+    assert any(nid.startswith('design-spec-') for nid in node_ids)
+    canvas_events = events(store, sid, 'design_canvas')
+    assert len(canvas_events) >= 2

@@ -1,0 +1,261 @@
+{
+  "_about": "Labelled prompts for the canvas gate (design_mock/gate.py). Written by Claude, not by the coder. Labels are for a task with NO frames and the default setting 'ask'. explicit = owner asked for the canvas/mock; probable = UI work where a mock may help (offer it); none = not UI design work. Target: at least 90% match; every 'none' prompt must not be 'explicit'.",
+  "prompts": [
+    {
+      "text": "/design màn hình đăng nhập",
+      "label": "explicit"
+    },
+    {
+      "text": "phác thảo trên canvas 3 phương án cho trang chủ",
+      "label": "explicit"
+    },
+    {
+      "text": "vẽ mock màn hình giỏ hàng cho tôi xem trước, chưa sửa code",
+      "label": "explicit"
+    },
+    {
+      "text": "thiết kế app cà phê 4 màn hình: menu, chi tiết món, giỏ hàng, thanh toán",
+      "label": "explicit"
+    },
+    {
+      "text": "make a mockup of the settings page before you code it",
+      "label": "explicit"
+    },
+    {
+      "text": "wireframe the onboarding flow on the canvas",
+      "label": "explicit"
+    },
+    {
+      "text": "Change screen \"Giỏ hàng\" (frame f1) on the canvas: nút to hơn",
+      "label": "explicit"
+    },
+    {
+      "text": "Build screen \"Menu\" (frame f2) in this project's code. Start with mock_handoff (mode: guide).",
+      "label": "explicit"
+    },
+    {
+      "text": "cho tôi vài phương án giao diện cho trang thanh toán để chọn",
+      "label": "explicit"
+    },
+    {
+      "text": "design 3 variants of the pricing page so I can pick one",
+      "label": "explicit"
+    },
+    {
+      "text": "thiết kế giao diện trang hồ sơ người dùng",
+      "label": "explicit"
+    },
+    {
+      "text": "design the dashboard UI for the admin panel",
+      "label": "explicit"
+    },
+    {
+      "text": "tạo trang landing page cho sản phẩm",
+      "label": "probable"
+    },
+    {
+      "text": "build the onboarding flow UI",
+      "label": "probable"
+    },
+    {
+      "text": "làm cho nút này đẹp hơn",
+      "label": "probable"
+    },
+    {
+      "text": "thêm trang cài đặt giống ảnh mockup trong figma",
+      "label": "probable"
+    },
+    {
+      "text": "add a settings page like the mockup in figma",
+      "label": "probable"
+    },
+    {
+      "text": "làm lại bố cục trang chủ cho thoáng hơn",
+      "label": "probable"
+    },
+    {
+      "text": "create a signup screen with email and password",
+      "label": "probable"
+    },
+    {
+      "text": "trang sản phẩm nhìn rối quá, sắp xếp lại giúp tôi",
+      "label": "probable"
+    },
+    {
+      "text": "add a dark mode toggle to the header and restyle the navbar",
+      "label": "probable"
+    },
+    {
+      "text": "tạo màn hình danh sách đơn hàng cho app",
+      "label": "probable"
+    },
+    {
+      "text": "sửa lỗi màn hình trắng khi đăng nhập",
+      "label": "none"
+    },
+    {
+      "text": "redesign the database schema for orders",
+      "label": "none"
+    },
+    {
+      "text": "which design pattern fits here?",
+      "label": "none"
+    },
+    {
+      "text": "thiết kế API cho module thanh toán",
+      "label": "none"
+    },
+    {
+      "text": "tối ưu giao diện dòng lệnh CLI",
+      "label": "none"
+    },
+    {
+      "text": "fix the failing unit tests in auth",
+      "label": "none"
+    },
+    {
+      "text": "màn hình bị crash khi xoay ngang, xem log giúp",
+      "label": "none"
+    },
+    {
+      "text": "đổi màu nút submit thành xanh trong file Button.css",
+      "label": "none"
+    },
+    {
+      "text": "the page layout breaks on Safari, fix the CSS bug",
+      "label": "none"
+    },
+    {
+      "text": "viết test cho hàm tính giá giỏ hàng",
+      "label": "none"
+    },
+    {
+      "text": "design a caching strategy for the API",
+      "label": "none"
+    },
+    {
+      "text": "refactor the screen reader announcements code",
+      "label": "none"
+    },
+    {
+      "text": "deploy bản mới lên staging",
+      "label": "none"
+    },
+    {
+      "text": "giải thích kiến trúc thư mục src cho tôi",
+      "label": "none"
+    },
+    {
+      "text": "tăng tốc màn hình loading lúc khởi động",
+      "label": "none"
+    },
+    {
+      "text": "update the README with setup steps",
+      "label": "none"
+    },
+    {
+      "text": "thiết kế lại luồng xử lý queue trong backend",
+      "label": "none"
+    },
+    {
+      "text": "commit và push nhánh hiện tại",
+      "label": "none"
+    },
+    {
+      "text": "ok, làm luôn đi",
+      "label": "none"
+    },
+    {
+      "text": "screen time limits for the mobile app backend job",
+      "label": "none"
+    },
+    {
+      "text": "đọc file design.md và tóm tắt",
+      "label": "none"
+    },
+    {
+      "text": "UI test bị fail trên CI, xem giúp",
+      "label": "none"
+    },
+    {
+      "text": "make a 10-slide pitch deck for our seed round",
+      "label": "explicit"
+    },
+    {
+      "text": "create a presentation for the quarterly product review",
+      "label": "explicit"
+    },
+    {
+      "text": "build a PowerPoint about our new onboarding strategy",
+      "label": "explicit"
+    },
+    {
+      "text": "make a keynote deck for the annual customer summit",
+      "label": "explicit"
+    },
+    {
+      "text": "tạo slide giới thiệu sản phẩm cà phê mới",
+      "label": "explicit"
+    },
+    {
+      "text": "làm bài thuyết trình về kế hoạch kinh doanh năm sau",
+      "label": "explicit"
+    },
+    {
+      "text": "lam thuyet trinh tong ket quy 3 cho nhom",
+      "label": "explicit"
+    },
+    {
+      "text": "tạo bộ trình chiếu giới thiệu công ty",
+      "label": "explicit"
+    },
+    {
+      "text": "tao 6 trang chieu bao cao doanh thu",
+      "label": "explicit"
+    },
+    {
+      "text": "tạo file pptx giới thiệu dự án mới",
+      "label": "explicit"
+    },
+    {
+      "text": "fix the price range slider bug in Filter.tsx",
+      "label": "none"
+    },
+    {
+      "text": "the slide-in animation breaks on Safari, fix the CSS",
+      "label": "none"
+    },
+    {
+      "text": "refactor the slide out animation in src/Drawer.tsx",
+      "label": "none"
+    },
+    {
+      "text": "present the results of the latency benchmark in a table",
+      "label": "none"
+    },
+    {
+      "text": "write a helper to shuffle a 52-card deck",
+      "label": "none"
+    },
+    {
+      "text": "estimate lumber quantities for a backyard sun deck",
+      "label": "none"
+    },
+    {
+      "text": "write a python script that generates a powerpoint report from sales.csv",
+      "label": "none"
+    },
+    {
+      "text": "convert this keynote talk transcript to markdown notes",
+      "label": "none"
+    },
+    {
+      "text": "Xuất file pptx từ dữ liệu này bằng python-pptx",
+      "label": "none"
+    },
+    {
+      "text": "làm 6 slide giới thiệu sản phẩm cho buổi họp",
+      "label": "explicit"
+    }
+  ]
+}

@@ -139,7 +139,22 @@ def test_agent_constructor_failure_cleans_spawned_group(monkeypatch):
     proc.wait.assert_called()
 
 
-TREE_AGENT = r'''
+MCP_ACCEPT = r'''
+def accept_mcp(params):
+    import json, os, subprocess
+    for server in params.get('mcpServers', []):
+        env = dict(os.environ)
+        env.update({e['name']: e['value'] for e in server.get('env', [])})
+        requests = [{'jsonrpc': '2.0', 'id': i, 'method': method,
+                     'params': {'protocolVersion': '2025-11-25'}}
+                    for i, method in enumerate(('initialize', 'tools/list'), 1)]
+        subprocess.run([server['command'], *server['args']], env=env,
+            input=''.join(json.dumps(r) + '\n' for r in requests), text=True,
+            capture_output=True, timeout=10, check=True)
+'''
+
+
+TREE_AGENT = MCP_ACCEPT + r'''
 import json, os, subprocess, sys, time
 from pathlib import Path
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],
@@ -152,7 +167,9 @@ for raw in sys.stdin:
     message = json.loads(raw)
     method = message['method']
     result = {}
-    if method == 'session/new': result = {'sessionId': 'tree'}
+    if method == 'session/new':
+        accept_mcp(message['params'])
+        result = {'sessionId': 'tree'}
     if method == 'session/prompt':
         if os.environ.get('TREE_MODE') == 'hang': time.sleep(120)
         if os.environ.get('TREE_MODE') == 'error': result = {'stopReason': 'refusal'}
@@ -405,7 +422,7 @@ def test_effort_levels_come_from_the_chosen_model_not_the_default():
     assert agent.calls[-1][1] == {'sessionId': 's', 'configId': 'variant', 'value': 'max'}
 
 
-FAKE_ACP_AGENT = r'''
+FAKE_ACP_AGENT = MCP_ACCEPT + r'''
 import json, os, sys
 log = open(os.environ['FAKE_LOG'], 'a', encoding='utf-8')
 def send(m): sys.stdout.write(json.dumps(m) + '\n'); sys.stdout.flush()
@@ -419,6 +436,7 @@ for raw in sys.stdin:
     if method == 'initialize':
         send({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}})
     elif method in ('session/new', 'session/load'):
+        accept_mcp(p)
         if method == 'session/load':
             # History replay: not part of this turn's output.
             send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': p['sessionId'], 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'OLD REPLY'}}}})
