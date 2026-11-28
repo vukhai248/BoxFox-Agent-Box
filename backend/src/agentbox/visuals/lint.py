@@ -1,6 +1,7 @@
 """Static security and quality linter for interactive chat visuals."""
 from __future__ import annotations
 
+import html
 import re
 from typing import Any
 
@@ -118,6 +119,17 @@ _LABEL_BLOCK_RE = re.compile(r"<label\b([^>]*)>([\s\S]*?)</label>", re.I)
 _CHART_NEW_RE = re.compile(r"\bnew\s+(?:window\.)?Chart\s*\(", re.I)
 _CHART_NON_AXIS_TYPE_RE = re.compile(r"""\btype\s*:\s*['"](?:pie|doughnut|polarArea|radar)['"]""", re.I)
 _CHART_SCALES_TITLE_RE = re.compile(r"\bscales\s*:\s*\{[\s\S]*?\btitle\s*:\s*\{[\s\S]*?\btext\s*:", re.I)
+_CHART_MAINTAIN_ASPECT_FALSE_RE = re.compile(
+    r"""(?:['"]?maintainAspectRatio['"]?\s*:\s*false\b|\bmaintainAspectRatio\s*=\s*false\b)"""
+)
+_SVG_TAG_TOKEN_RE = re.compile(r"</?svg\b[^>]*>", re.I)
+_ATTR_VIEWBOX_RE = re.compile(r"""\bviewBox\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
+_SVG_FONT_SIZE_ATTR_RE = re.compile(r"""(?<![-\w])font-size\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""", re.I)
+_PX_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)?)(?:\s*px)?$", re.I)
+_CSS_FONT_SIZE_PX_RE = re.compile(r"(?<![-\w])font-size\s*:\s*(\d+(?:\.\d+)?)\s*px\b", re.I)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
 _JS_COMMENT_LINE_RE = re.compile(r"(?m)//[^\n]*")
 _JS_COMMENT_BLOCK_RE = re.compile(r"/\*[\s\S]*?\*/")
 
@@ -247,6 +259,52 @@ def _check_external_urls(code: str, js_code: str, errors: list[dict[str, str]]) 
         })
 
 
+def _root_svg_viewbox_widths(markup: str) -> list[float]:
+    widths: list[float] = []
+    depth = 0
+    for match in _SVG_TAG_TOKEN_RE.finditer(markup):
+        tag = match.group(0)
+        if tag.startswith("</"):
+            if depth > 0:
+                depth -= 1
+            continue
+        self_closing = tag.rstrip().endswith("/>")
+        if depth == 0:
+            vb = _attr_val(_ATTR_VIEWBOX_RE.search(tag))
+            if vb:
+                parts = [p for p in re.split(r"[\s,]+", vb.strip()) if p]
+                if len(parts) >= 4:
+                    try:
+                        widths.append(float(parts[2]))
+                    except ValueError:
+                        pass
+        if not self_closing:
+            depth += 1
+    return widths
+
+
+def _collect_font_sizes(markup: str, css_no_comments: str) -> list[float]:
+    sizes: list[float] = []
+    for match in _SVG_FONT_SIZE_ATTR_RE.finditer(markup):
+        raw = _attr_val(match)
+        num = _PX_NUMBER_RE.fullmatch(raw)
+        if num:
+            sizes.append(float(num.group(1)))
+    if css_no_comments:
+        for match in _CSS_FONT_SIZE_PX_RE.finditer(css_no_comments):
+            sizes.append(float(match.group(1)))
+    return sizes
+
+
+def _visible_text_len(code: str) -> int:
+    cleaned = _SCRIPT_TAG_RE.sub(" ", code)
+    cleaned = _STYLE_TAG_RE.sub(" ", cleaned)
+    cleaned = _HTML_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+    cleaned = html.unescape(cleaned)
+    return len(_WS_RE.sub(" ", cleaned).strip())
+
+
 def _check_warnings(code: str, title: str | None, libs: list[str], js_code: str) -> list[dict[str, str]]:
     warnings: list[dict[str, str]] = []
     if not isinstance(title, str) or not title.strip() or title.strip().lower() in ("untitled", "visual", "chart"):
@@ -259,8 +317,8 @@ def _check_warnings(code: str, title: str | None, libs: list[str], js_code: str)
     css_chunks = [m.group(1) or "" for m in _STYLE_TAG_RE.finditer(code)]
     css_chunks += [m.group(1) if m.group(1) is not None else (m.group(2) or "") for m in _ATTR_STYLE_RE.finditer(code)]
     joined_css = "\n".join(css_chunks)
+    no_comments = _CSS_COMMENT_RE.sub("", joined_css) if joined_css else ""
     if joined_css:
-        no_comments = _CSS_COMMENT_RE.sub("", joined_css)
         no_root = _CSS_ROOT_BLOCK_RE.sub("", no_comments)
         no_custom_props = _CSS_CUSTOM_PROP_RE.sub("", no_root)
         color_hits = _COLOR_LITERAL_RE.findall(no_custom_props)
@@ -283,7 +341,24 @@ def _check_warnings(code: str, title: str | None, libs: list[str], js_code: str)
                 })
                 break
 
-    # Chart.js axis labels (best-effort for Cartesian charts).
+    # Small text or oversized root viewBox that shrinks text below 11px in chat.
+    markup_no_data = _HTML_COMMENT_RE.sub("", _strip_bf_data_blocks(code))
+    font_sizes = _collect_font_sizes(markup_no_data, no_comments)
+    viewbox_widths = _root_svg_viewbox_widths(markup_no_data)
+    if any(s < 11 for s in font_sizes) or (
+        any(w > 900 for w in viewbox_widths) and font_sizes and max(font_sizes) < 14
+    ):
+        warnings.append({
+            "rule": "small-text",
+            "msg": "Text renders below 11px in chat; use viewBox width ≈ 720 and font-size ≥ 11.",
+        })
+
+    # Chart.js aspect ratio & axis labels (best-effort for Cartesian charts).
+    if "chart" in libs and not _CHART_MAINTAIN_ASPECT_FALSE_RE.search(js_code):
+        warnings.append({
+            "rule": "chart-aspect",
+            "msg": "Wrap the canvas in a fixed-height div (240–380px) and set maintainAspectRatio:false.",
+        })
     if "chart" in libs and _CHART_NEW_RE.search(js_code):
         if not _CHART_NON_AXIS_TYPE_RE.search(js_code) and not _CHART_SCALES_TITLE_RE.search(js_code):
             warnings.append({
@@ -316,6 +391,13 @@ def _check_warnings(code: str, title: str | None, libs: list[str], js_code: str)
                 "rule": "range-label",
                 "msg": "Every range slider (<input type=\"range\">) should have a visible <label> and live numeric value readout (<output>).",
             })
+
+    # Dense prose or large tables inside the visual instead of the chat reply.
+    if _visible_text_len(code) > 2500:
+        warnings.append({
+            "rule": "dense-visual",
+            "msg": "Move long explanations and tables into the chat reply.",
+        })
 
     return warnings
 

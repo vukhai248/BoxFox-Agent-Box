@@ -10,16 +10,24 @@ from .store import MAX_HEIGHT, MIN_HEIGHT, VisualError, save_visual
 TOOL_NAMES = ("show_visual", "visual_guide")
 
 PROMPT_HINT = (
-    "To show a chart, diagram, formula or small interactive widget, call the BoxFox show_visual tool "
-    "(read visual_guide first); it appears in the chat. Never publish pages or artifacts to outside sites."
+    'Call visual_guide then show_visual for one inline visual (even without "vẽ") when explaining '
+    "a flow/pipeline/loop, architecture/deployment, comparison of 2-4 options, timeline, or 6+ numbers. "
+    "Skip short, definitions, code-only, small lists/tables, or text-only replies. "
+    "Inside: visual + <=1 short panel; long tables/prose go in chat. "
+    'Reply in 2-4 takeaway sentences; never repeat steps/labels or say "above"/"below". Never publish externally.'
 )
 
 _SHOW_VISUAL_DESCRIPTION = (
-    "Render an interactive visual (chart, diagram, math plot, calculator, matrix) inline in chat. "
-    "Use when sliders/parameters, multi-number comparisons, time trends, flows, or matrices explain better than prose, "
-    "or when asked to draw/plot/visualize. Do NOT use for short answers, simple lists, small markdown tables, or plain definitions. "
-    "Call visual_guide before your first visual. Pass id to create a new version (v2, v3...). "
-    "If lint returns errors, fix them and retry at most twice."
+    "Render one interactive visual (diagram, chart, math plot, timeline) inline in chat. "
+    'Draw on your own (even if the user did not say "vẽ") when explaining: '
+    "(1) a flow, pipeline, loop, or algorithm (e.g. agentic RAG, CI/CD, auth flow); "
+    "(2) an architecture or deployment (machines, containers, networks, ports, who can reach what); "
+    "(3) a comparison of 2-4 setups or options; (4) a timeline; or (5) 6 or more numbers. "
+    "Do NOT draw for short answers, definitions, code-only answers, small lists/tables, or text-only requests. "
+    "Inside the visual: the diagram/chart plus at most one short detail panel; put long tables and explanations in chat. "
+    "Afterward, reply in 2-4 sentences of takeaways or next steps; do not repeat its steps/labels "
+    'or point to its position ("above", "below", "khung bên dưới"). '
+    "Read visual_guide first; pass id for v2+; fix lint errors and retry at most twice."
 )
 
 _VISUAL_GUIDE_DESCRIPTION = (

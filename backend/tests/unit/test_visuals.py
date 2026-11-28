@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import re
 
 import pytest
 
@@ -190,7 +191,7 @@ def test_lint_allows_w3c_svg_xmlns_aliases_and_zero_false_positives_on_guide_exa
     assert alias_rep["libs"] == ["chart"]
 
     # Every working example in GUIDE_EXAMPLES must pass with zero errors AND zero warnings.
-    assert set(GUIDE_EXAMPLES) >= {"gaussian", "bar_data", "crcl_ladder"}
+    assert set(GUIDE_EXAMPLES) >= {"gaussian", "bar_data", "crcl_ladder", "arch_tabs"}
     for name, code in GUIDE_EXAMPLES.items():
         res = lint_visual(code, title=f"Example: {name}")
         assert res["errors"] == [], f"Example {name!r} had lint errors: {res['errors']}"
@@ -212,7 +213,113 @@ def test_lint_warnings_non_blocking():
     assert "hardcoded-colors" in warn_rules
     assert "font-fallback" in warn_rules
     assert "chart-axis-labels" in warn_rules
+    assert "chart-aspect" in warn_rules
     assert "range-label" in warn_rules
+
+
+def test_lint_round2_warnings_positive_and_negative():
+    # small-text: SVG font-size < 11, CSS px < 11, and viewBox > 900 with max font < 14.
+    rep_small_svg = lint_visual(
+        '<svg viewBox="0 0 720 320"><text font-size="10">Tiny</text></svg>',
+        title="Small SVG Text",
+    )
+    assert rep_small_svg["errors"] == []
+    assert any(w["rule"] == "small-text" for w in rep_small_svg["warnings"])
+
+    rep_small_css = lint_visual(
+        "<style>.lbl { font-size: 9.5px; }</style><div class='lbl'>Tiny</div>",
+        title="Small CSS Text",
+    )
+    assert rep_small_css["errors"] == []
+    assert any(w["rule"] == "small-text" for w in rep_small_css["warnings"])
+
+    rep_shrunk_vb = lint_visual(
+        '<svg viewBox="0 0 1200 600"><text font-size="12">Shrunk</text></svg>',
+        title="Wide ViewBox Small Text",
+    )
+    assert rep_shrunk_vb["errors"] == []
+    assert any(w["rule"] == "small-text" for w in rep_shrunk_vb["warnings"])
+
+    rep_ok_text = lint_visual(
+        '<style>.lbl { font-size: 11.5px; }</style>'
+        '<svg viewBox="0 0 720 320"><text font-size="11">Readable</text></svg>',
+        title="Readable Text",
+    )
+    assert all(w["rule"] != "small-text" for w in rep_ok_text["warnings"])
+
+    rep_ok_wide_vb = lint_visual(
+        '<svg viewBox="0 0 1200 600"><text font-size="16">Large enough</text></svg>',
+        title="Wide ViewBox Large Text",
+    )
+    assert all(w["rule"] != "small-text" for w in rep_ok_wide_vb["warnings"])
+
+    # chart-aspect: bf-lib:chart without maintainAspectRatio:false vs with it.
+    rep_chart_bad = lint_visual(
+        '<script src="bf-lib:chart"></script><canvas id="c"></canvas>'
+        "<script>new Chart(c,{type:'bar',data:{labels:['A'],datasets:[{data:[1]}]},"
+        "options:{responsive:true,scales:{x:{title:{display:true,text:'X'}}}}});</script>",
+        title="Square Chart",
+    )
+    assert rep_chart_bad["errors"] == []
+    assert any(w["rule"] == "chart-aspect" for w in rep_chart_bad["warnings"])
+
+    rep_chart_ok = lint_visual(
+        '<script src="bf-lib:chart"></script>'
+        '<div style="position:relative;height:300px"><canvas id="c"></canvas></div>'
+        "<script>new Chart(c,{type:'bar',data:{labels:['A'],datasets:[{data:[1]}]},"
+        "options:{responsive:true,maintainAspectRatio:false,scales:{x:{title:{display:true,text:'X'}}}}});</script>",
+        title="Sized Chart",
+    )
+    assert all(w["rule"] != "chart-aspect" for w in rep_chart_ok["warnings"])
+
+    # dense-visual: > 2500 visible chars warns; scripts / #bf-data / styles are excluded.
+    dense_body = "<div>" + ("word " * 550) + "</div>"
+    rep_dense = lint_visual(dense_body, title="Too Dense")
+    assert rep_dense["errors"] == []
+    assert any(w["rule"] == "dense-visual" for w in rep_dense["warnings"])
+
+    light_with_data = (
+        "<style>.box { padding: 8px; }" + (" /* pad */" * 400) + "</style>"
+        '<div class="box">Short label</div>'
+        '<script type="application/json" id="bf-data">' + json.dumps([{"v": "x" * 100} for _ in range(40)]) + "</script>"
+        "<script>const x = '" + ("y" * 3000) + "';</script>"
+    )
+    rep_not_dense = lint_visual(light_with_data, title="Short With Data")
+    assert all(w["rule"] != "dense-visual" for w in rep_not_dense["warnings"])
+
+
+def test_guide_diagram_recipe_and_examples():
+    from agentbox.visuals.guide import EXAMPLE_ARCH_TABS, EXAMPLE_BAR_DATA, TOPICS, _DIAGRAM_RECIPE
+
+    assert len(_DIAGRAM_RECIPE) <= 2600
+    assert len(EXAMPLE_ARCH_TABS.encode("utf-8")) <= 9 * 1024
+    assert GUIDE_EXAMPLES["arch_tabs"] == EXAMPLE_ARCH_TABS
+
+    rep = lint_visual(EXAMPLE_ARCH_TABS, title="MCP Deployment Modes")
+    assert rep["errors"] == []
+    assert rep["warnings"] == []
+    for token in ("animateMotion", "prefers-reduced-motion", 'role="tablist"', "bf.state.set", 'viewBox="0 0 720'):
+        assert token in EXAMPLE_ARCH_TABS, f"Missing {token!r} in EXAMPLE_ARCH_TABS"
+
+    diagram_topic = TOPICS["diagram"]
+    for token in ("720", "11", "animateMotion"):
+        assert token in diagram_topic, f"Missing {token!r} in diagram topic"
+
+    assert re.search(r"maintainAspectRatio\s*:\s*false", EXAMPLE_BAR_DATA)
+
+
+def test_auto_mode_description_and_prompt_hint():
+    from agentbox.visuals.tools import PROMPT_HINT, _SHOW_VISUAL_DESCRIPTION
+
+    assert 0 < len(_SHOW_VISUAL_DESCRIPTION) <= 900
+    assert 0 < len(PROMPT_HINT) <= 450
+
+    for label, text in (("description", _SHOW_VISUAL_DESCRIPTION), ("hint", PROMPT_HINT)):
+        lower = text.lower()
+        assert "flow" in lower, f"{label} missing 'flow'"
+        assert "architecture" in lower, f"{label} missing 'architecture'"
+        assert "compare" in lower or "comparison" in lower, f"{label} missing 'compare'/'comparison'"
+        assert "6" in lower, f"{label} missing '6'"
 
 
 # ------------------------------------------------------------------ guide & tools
@@ -391,7 +498,7 @@ def test_visual_prompt_hint_and_claude_artifact_disallow(tmp_path: Path, monkeyp
     from agentbox.visuals.tools import PROMPT_HINT
     from test_cli_agents_runner import setup_runner
 
-    assert isinstance(PROMPT_HINT, str) and 0 < len(PROMPT_HINT) < 350
+    assert isinstance(PROMPT_HINT, str) and 0 < len(PROMPT_HINT) <= 450
 
     monkeypatch.setattr(mcp_bridge, "_desktop_on", lambda: False)
     binding = Binding("http://127.0.0.1:45555/mcp", "tok-test")
@@ -429,14 +536,15 @@ print(json.dumps({"type": "result", "subtype": "success", "result": prompt}))
             await runner.submit(sid, {"prompt": "Plot a chart", "route": {"cli": "claude"}})
             await runtime.tasks[sid]
             prompt_on = runtime.store.get(sid)["messages"][-1]["content"]
-            assert PROMPT_HINT in prompt_on
+            # The fake CLI echoes the prompt through json.dumps, so compare an ASCII-only marker.
+            assert "Call visual_guide then show_visual" in prompt_on and "Never publish externally" in prompt_on
 
             # Visual tools off: PROMPT_HINT is omitted.
             set_visual_mode(runtime.store, sid, "off")
             await runner.submit(sid, {"prompt": "Plot a chart", "route": {"cli": "claude"}})
             await runtime.tasks[sid]
             prompt_off = runtime.store.get(sid)["messages"][-1]["content"]
-            assert PROMPT_HINT not in prompt_off
+            assert "Call visual_guide then show_visual" not in prompt_off
         finally:
             await runner.close()
             runtime.store.close()
