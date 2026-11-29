@@ -10,24 +10,25 @@ from .store import MAX_HEIGHT, MIN_HEIGHT, VisualError, save_visual
 TOOL_NAMES = ("show_visual", "visual_guide")
 
 PROMPT_HINT = (
-    'Call visual_guide then show_visual for one inline visual (even without "vẽ") when explaining '
-    "a flow/pipeline/loop, architecture/deployment, comparison of 2-4 options, timeline, or 6+ numbers. "
-    "Skip short, definitions, code-only, small lists/tables, or text-only replies. "
-    "Inside: visual + <=1 short panel; long tables/prose go in chat. "
-    'Reply in 2-4 takeaway sentences; never repeat steps/labels or say "above"/"below". Never publish externally.'
+    'Use show_visual (read visual_guide first) even without "vẽ" only when prose is hard: '
+    "flow/pipeline/loop, architecture, comparison (2-4 options), timeline, 6+ numbers, or asked. "
+    "Skip short/definitions/code/small lists/tables. "
+    "Place each right after the paragraph it explains, then keep writing; one per hard part, never open with one. "
+    'Keep <=1 short panel; don\'t repeat labels or say "above"/"below"; pass id to update. Never publish externally.'
 )
 
 _SHOW_VISUAL_DESCRIPTION = (
-    "Render one interactive visual (diagram, chart, math plot, timeline) inline in chat. "
-    'Draw on your own (even if the user did not say "vẽ") when explaining: '
-    "(1) a flow, pipeline, loop, or algorithm (e.g. agentic RAG, CI/CD, auth flow); "
-    "(2) an architecture or deployment (machines, containers, networks, ports, who can reach what); "
-    "(3) a comparison of 2-4 setups or options; (4) a timeline; or (5) 6 or more numbers. "
-    "Do NOT draw for short answers, definitions, code-only answers, small lists/tables, or text-only requests. "
-    "Inside the visual: the diagram/chart plus at most one short detail panel; put long tables and explanations in chat. "
-    "Afterward, reply in 2-4 sentences of takeaways or next steps; do not repeat its steps/labels "
-    'or point to its position ("above", "below", "khung bên dưới"). '
-    "Read visual_guide first; pass id for v2+; fix lint errors and retry at most twice."
+    "Render an interactive visual (diagram, chart, math plot, timeline) inline. "
+    'Draw only when prose is hard to follow (even without "vẽ") or when asked: '
+    "(1) flow/pipeline/loop/algorithm; (2) architecture/deployment; "
+    "(3) comparison of 2-4 options; (4) timeline; (5) 6 or more numbers. "
+    "Skip short answers, definitions, code-only, small lists/tables, or text-only replies. "
+    "Write in order; call show_visual right after the paragraph it explains, then keep writing. "
+    "Use at most one small visual per hard part; parts clear in prose get none. Never open with a visual. "
+    "Visuals show structure; text explains why/how. "
+    'Never repeat labels/steps or say "above", "below", "khung bên dưới". '
+    "Inside: diagram/chart + <=1 short detail panel; long tables/prose go in chat. "
+    "Read visual_guide first; pass id for v2+ instead of a new visual; fix lint errors and retry at most twice."
 )
 
 _VISUAL_GUIDE_DESCRIPTION = (

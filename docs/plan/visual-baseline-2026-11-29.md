@@ -68,7 +68,46 @@ vẽ và chấm trên cột chat hẹp. Số liệu thời gian, token và quy�
 - **Code mỗi hình vẫn lớn: 5–22 KB.** Cách vẽ giống Neon (viên thuốc, tab, chấm chạy), nên cũng cần kit và guide ngắn như Neon.
 - **Chip "Wider than the chat · Expand" (đợt 4) hiện đúng** trong tình huống thật: cột chat hẹp, hình rộng.
 
+## Vị trí hình trong câu trả lời (3 câu giải thích nhiều phần)
+Câu hỏi:
+- 3 giai đoạn huấn luyện LLM (pretraining, SFT, RLHF);
+- TCP rồi TLS 1.3 handshake;
+- RAG phần nạp tài liệu rồi phần trả lời.
+
+Chuỗi vị trí: `T<số ký tự chữ>`, `V` = hình.
+
+| Câu | Haiku | Codex | Antigravity Hydrogen |
+|---|---|---|---|
+| 3 giai đoạn LLM | `V T2592` | `T151 V T756` | `V T1763` |
+| TCP rồi TLS | `V T3265` | `T128 V T453` | `V T699` |
+| RAG hai phần | `V T3943` | `T137 V T935` | `V T2341` |
+
+- **0/9 xen kẽ, 9/9 chỉ có một hình**, dù mỗi câu hỏi có 2–3 phần.
+- Haiku và Hydrogen đặt hình **lên đầu** rồi mới viết chữ. Codex có khoảng 130 ký tự trước hình, nhưng đó là câu dẫn tiến
+  trình của chính nó ("Mình sẽ…"), không phải phần giải thích.
+- Kết luận: đúng như owner nhận xét. Gợi ý hiện tại ("một hình", "trả lời 2–4 câu") cùng thói quen gọi tool trước rồi mới
+  viết khiến hình luôn nằm đầu. Hướng sửa ghi ở P8 trong plan.
+
+### Sau P8-a (gợi ý mới: vẽ khi lời khó theo dõi, đặt hình ngay sau đoạn nó giải thích, không mở đầu bằng hình)
+
+| Câu | Haiku | Codex | Antigravity Hydrogen |
+|---|---|---|---|
+| 3 giai đoạn LLM | `T2963` (không vẽ, dùng bảng) | `T1734` (không vẽ, dùng bảng) | `T477 V T3162` |
+| TCP rồi TLS | `T752 V T440 V T2771` **xen kẽ** | `T313 V T2497` | `T408 V T4307` |
+| RAG hai phần | `T236 V T3724` | `T266 V T2819` | `T647 V T5342` |
+
+- **0/9 mở đầu bằng hình** (trước: 6/9). Mọi câu trả lời đều giải thích trước, rồi mới đặt hình.
+- **1/9 xen kẽ thật:** Haiku vẽ một hình cho TCP, một hình cho TLS, mỗi hình ngay sau đoạn tương ứng.
+- **Agent tự quyết khi nào vẽ:** Haiku và Codex thấy câu 3 giai đoạn LLM đọc bằng chữ và bảng là đủ, nên không vẽ.
+  Codex và Hydrogen chọn một hình gộp cho cả hai phần.
+- Thời gian không tăng: Haiku 32–65 s, Codex 53–83 s, Hydrogen 41–56 s.
+
 ## Bug cửa sổ app (ngoài phạm vi Visual)
+**Đã tìm ra nguyên nhân** (phiên điều tra riêng): hai lần chụp màn hình qua CDP chồng lên nhau trên cùng một trang làm
+Chromium khôi phục sai kích thước, nên trang kẹt ở cỡ nhỏ. Lỗi do công cụ test gây ra; app sẽ được thêm cơ chế tự chỉnh lại
+kích thước. Khi test: chỉ chụp một lần tại một thời điểm.
+
+Ghi nhận ban đầu:
 - **Bắt được lỗi:** suốt lượt Hydrogen (khoảng 20 phút), khung nhìn là **722×862**; sau đó tự về lại 1536×816. Ở hai lần
   trước, lỗi biểu hiện là app chỉ vẽ trong góc 722 px.
 - **Trạng thái cửa sổ đã lưu** (`profile/window-state.json`): `bounds` bằng đúng mức tối thiểu 900×600, kèm `maximized: true`.

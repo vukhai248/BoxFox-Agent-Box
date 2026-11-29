@@ -321,6 +321,20 @@ Cách đo: bộ test ghi `tokens` (in/out) và thời gian mỗi câu; độ dà
 
 ---
 
+### P8. Hình nằm đúng chỗ trong lời giải thích (owner 2026-11-29)
+**Vấn đề.** Hình luôn nằm đầu câu trả lời, chữ theo sau ("Sơ đồ trên là…"). Cách tự nhiên là: giải thích phần A thì hình A
+nằm ngay đó, sang phần B thì hình B nằm dưới phần B.
+
+**Nguyên nhân (một phần do BoxFox).** Gợi ý gửi agent ghi "gọi `visual_guide` rồi `show_visual` cho **một** hình… sau đó
+trả lời 2–4 câu", tức là ép vẽ trước, viết sau và chỉ một hình. Ngoài ra, vị trí của hình phụ thuộc vào thứ tự agent gọi
+tool so với lúc viết chữ: hình nằm ở chỗ tool được gọi.
+
+| # | Việc | Chi tiết |
+|---|---|---|
+| P8-a | **Gợi ý (backend, cùng P5-b)** | Bỏ "một hình" và "2–4 câu". Khi giải thích theo phần: viết phần A, gọi `show_visual` cho A, rồi viết tiếp phần B và gọi `show_visual` cho B. Mỗi hình đặt ngay sau đoạn nó minh họa. Không mở đầu bằng hình trừ khi hình chính là câu trả lời. Cách này dùng được với CLI hiển thị chữ xen giữa các lần gọi tool (Claude Code, Codex) |
+| P8-b | **Dấu đặt hình (app + backend), cách chắc chắn cho mọi CLI** | Agent có thể vẽ hết trước, rồi trong phần chữ cuối đặt dấu `[[visual:vis-2]]` ở đúng chỗ. App vẽ hình **tại dấu đó** và thu thẻ hình ở vị trí cũ thành một dòng nhỏ (hoặc ẩn đi). `show_visual` trả về id cùng hướng dẫn đặt dấu. Dấu sai id thì hiện chữ gốc, không vỡ trang |
+| P8-c | **Đo (bộ test)** | Script đã ghi chuỗi vị trí, ví dụ `T120 V T800 V T300`. Thêm 3 câu giải thích nhiều phần (3 giai đoạn huấn luyện LLM, TCP rồi TLS handshake, RAG nạp tài liệu rồi trả lời). Đạt khi: có ≥ 2 hình **xen kẽ** với ≥ 80 ký tự chữ giữa chúng, và câu trả lời mở đầu bằng chữ |
+
 ## 6. Cách chấm
 
 | Mã | Tiêu chí | Đạt khi |

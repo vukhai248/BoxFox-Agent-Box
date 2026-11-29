@@ -404,6 +404,22 @@ def test_auto_mode_description_and_prompt_hint():
         assert "6" in lower, f"{label} missing '6'"
 
 
+def test_visual_placement_wording_and_no_fixed_sentence_count():
+    from agentbox.visuals.tools import PROMPT_HINT, _SHOW_VISUAL_DESCRIPTION
+
+    for label, text in (("description", _SHOW_VISUAL_DESCRIPTION), ("hint", PROMPT_HINT)):
+        lower = text.lower()
+        for forbidden in ("2-4 sentences", "2-4 takeaway", "one inline visual"):
+            assert forbidden not in lower, f"{label} must not contain {forbidden!r}"
+        assert "right after the paragraph" in lower, f"{label} missing placement phrase"
+        assert "never open" in lower, f"{label} missing 'never open'"
+        assert '"above"' in lower and '"below"' in lower, f"{label} missing above/below ban"
+
+    assert "Never publish externally" in PROMPT_HINT
+    assert "id" in _SHOW_VISUAL_DESCRIPTION
+    assert "visual_guide" in _SHOW_VISUAL_DESCRIPTION
+
+
 # ------------------------------------------------------------------ guide & tools
 
 
@@ -620,14 +636,14 @@ print(json.dumps({"type": "result", "subtype": "success", "result": prompt}))
             await runtime.tasks[sid]
             prompt_on = runtime.store.get(sid)["messages"][-1]["content"]
             # The fake CLI echoes the prompt through json.dumps, so compare an ASCII-only marker.
-            assert "Call visual_guide then show_visual" in prompt_on and "Never publish externally" in prompt_on
+            assert "Use show_visual (read visual_guide first)" in prompt_on and "Never publish externally" in prompt_on
 
             # Visual tools off: PROMPT_HINT is omitted.
             set_visual_mode(runtime.store, sid, "off")
             await runner.submit(sid, {"prompt": "Plot a chart", "route": {"cli": "claude"}})
             await runtime.tasks[sid]
             prompt_off = runtime.store.get(sid)["messages"][-1]["content"]
-            assert "Call visual_guide then show_visual" not in prompt_off
+            assert "Use show_visual (read visual_guide first)" not in prompt_off
         finally:
             await runner.close()
             runtime.store.close()
