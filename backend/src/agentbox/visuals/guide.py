@@ -96,6 +96,7 @@ function render() {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      layout: { padding: { top: 8, right: 16 } },
       plugins: { legend: { labels: { color: css('--bf-text') } } },
       scales: {
         x: { ticks: { color: css('--bf-text-2') }, grid: { color: css('--bf-grid') }, title: { display: true, text: 'Khoa lâm sàng', color: css('--bf-text-2') } },
@@ -267,6 +268,7 @@ _DIAGRAM_RECIPE = (
     "- Flow motion: `<circle class=\"bf-flow-dot\" r=\"3.2\" fill=\"var(--bf-accent)\">` per edge with "
     "`<animateMotion dur=\"1.8s\" repeatCount=\"indefinite\" begin=\"{i*0.45}s\"><mpath href=\"#edge-i\"/></animateMotion>` "
     "in flow order. Add `@media (prefers-reduced-motion: reduce){ .bf-flow-dot{display:none} }`.\n"
+    "- Paint order: groups → edges → flow dots → edge-label pills → nodes, so pills and nodes cover the dots.\n"
     "- Modes: segmented control above SVG (`role=\"tablist\"`, equal-width, `border-radius:999px`, "
     "active = 1px `var(--bf-accent)` outline + `var(--bf-text)`, inactive `var(--bf-text-2)`). "
     "Toggle `<g>` views; persist tab with `bf.state.set({tab})`.\n"
@@ -288,6 +290,8 @@ TOPICS: dict[str, str] = {
         "- Declare `<script src=\"bf-lib:chart\"></script>` for bar, line, scatter, area, pie/doughnut charts.\n"
         "- Always wrap `<canvas>` in `<div style=\"position:relative;height:300px\">` (height 240–380 px) and set "
         "`maintainAspectRatio: false` in `options` so charts never render square.\n"
+        "- Set `layout: { padding: { top: 8, right: 16 } }` so end points and the last tick label are not cut, "
+        "and for line charts `clip: false` on the dataset.\n"
         "- Start the y axis at 0 (`scales.y.beginAtZero: true`) for bar charts. Show at most 12 categories before grouping the rest.\n"
         "- Always set explicit axis titles with units (`scales.x.title`, `scales.y.title`) and read colours from "
         "`getComputedStyle(document.documentElement)` (`--bf-chart-1..6`, `--bf-text`, `--bf-text-2`, `--bf-grid`).\n"

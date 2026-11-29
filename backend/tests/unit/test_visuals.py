@@ -370,6 +370,26 @@ def test_guide_diagram_recipe_and_examples():
     assert re.search(r"maintainAspectRatio\s*:\s*false", EXAMPLE_BAR_DATA)
 
 
+def test_guide_round4_paint_order_and_chart_edges():
+    from agentbox.visuals.guide import EXAMPLE_ARCH_TABS, EXAMPLE_BAR_DATA, TOPICS, _DIAGRAM_RECIPE
+
+    assert "Paint order" in _DIAGRAM_RECIPE
+    assert len(_DIAGRAM_RECIPE) <= 2600
+
+    chart_topic = TOPICS["chart"]
+    assert "padding" in chart_topic
+    assert "clip: false" in chart_topic
+    assert "layout: { padding: { top: 8, right: 16 } }" in EXAMPLE_BAR_DATA
+
+    for title, code in (
+        ("MCP Deployment Modes", EXAMPLE_ARCH_TABS),
+        ("Bar Chart Example", EXAMPLE_BAR_DATA),
+    ):
+        rep = lint_visual(code, title=title)
+        assert rep["errors"] == []
+        assert rep["warnings"] == []
+
+
 def test_auto_mode_description_and_prompt_hint():
     from agentbox.visuals.tools import PROMPT_HINT, _SHOW_VISUAL_DESCRIPTION
 
