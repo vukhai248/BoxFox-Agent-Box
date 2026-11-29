@@ -1,0 +1,87 @@
+# Số liệu nền Visual: bộ test 12 câu × 3 CLI (trước khi sửa)
+
+Chạy 2026-11-29 trên rig c6 (app `f60e3dc`, backend `6396195c`) bằng `D:\boxfox-bench\c6\vsuite\suite.mjs`.
+Câu hỏi nằm trong `prompts.json`; ảnh và JSON trong `vsuite\out\<cli>\`. Lượt Antigravity Gemini 4 Hydrogen đang chạy,
+sẽ bổ sung khi xong. Plan liên quan: `PLAN-visuals-motion-quality-2026-11-29.md`.
+
+Ký hiệu trong bảng:
+- `v1`/`v2`: số hình mới; `v0`: không vẽ.
+- Thời gian: tính đến khi trả lời xong.
+- Độ dài chữ: số ký tự phần chữ, không tính hình.
+- Token: token ra.
+- "trên/dưới": phần chữ nhắc "sơ đồ trên", "hình dưới"…
+- Câu `transformer-layer` và `transformer-mha` là hai câu hỏi tiếp về Transformer, thêm vào bộ test sau khi Haiku và Codex đã chạy qua phần Transformer, nên chỉ Antigravity có số liệu.
+
+| Câu | Haiku 5.5 High | Codex Sol Medium | Antigravity Neon Medium | Kỳ vọng |
+|---|---|---|---|---|
+| Transformer | v1 · 77 s · 4 053 · 15k · *trên/dưới* | v2 · 111 s · 1 674 · 3,6k | v1 · 125 s · 3 206 · 15k | vẽ |
+| Transformer: một layer | – | – | v1 · 111 s · 3 544 · 14k · *trên/dưới* | vẽ chi tiết |
+| Transformer: zoom MHA | – | – | v1 · 62 s · 3 109 · 6,3k | vẽ chi tiết |
+| KV cache | v1 · 50 s · 1 525 · 8,7k | v1 · 77 s · 1 009 · 1,7k | v1 · 105 s · 1 350 · 11k | vẽ |
+| Causal mask | **v0** · 29 s · 2 546 · 3,6k | v1 · 62 s · 934 · 1,2k | v1 · 89 s · 1 377 · 9,1k · *trên/dưới* | vẽ |
+| Chat 1 triệu user | v1 · 95 s · 4 975 · 19k · *trên/dưới* | v1 · 131 s · 4 898 · 4,3k | v1 · 144 s · 5 148 · 18k | vẽ |
+| Hỏi tiếp: region sập | v1 (hình mới) · 59 s | v2 (hình mới) · 110 s | v1 (hình mới) · 171 s · 21k | sửa hình cũ |
+| FAQ 200 câu (lắt léo) | v0 · 29 s | v1 · 62 s | v1 · 98 s · 9,4k | không cần vẽ |
+| OAuth PKCE | v1 · 53 s | v1 · 62 s | v1 · 135 s · 15k | vẽ |
+| REST/gRPC/GraphQL | v1 · 38 s · **418** | v1 · 65 s | v1 · 95 s · *trên/dưới* | vẽ |
+| Giá GPU (một phép tính) | **v1** · 26 s | v0 · 32 s | v0 · 23 s | không vẽ |
+| Python sort (đối chứng) | v0 | v0 | v0 | không vẽ |
+
+**Độ dài code mỗi hình:** Haiku 1,3–7,2 KB · Codex 2–10 KB · Antigravity **11–25 KB**.
+**Không CLI nào** vẽ bằng ASCII hay mermaid. **Không bắt được** lỗi cửa sổ 722 px trong lượt chạy này.
+
+## Chấm theo tiêu chí
+
+| Tiêu chí | Haiku | Codex | Antigravity Neon |
+|---|---|---|---|
+| D1 Vẽ đúng lúc | 2 lỗi: không vẽ causal mask; vẽ bài giá GPU | 1 lỗi nhẹ: vẽ câu FAQ | 1 lỗi nhẹ: vẽ câu FAQ |
+| D2 Hợp bố cục | OAuth đúng dạng sequence; Transformer hai cột nhưng đi từ trên xuống; KV cache là chuỗi viên thuốc | OAuth sequence chuẩn, rõ nhất; causal mask là ma trận 0 / −∞ (tốt nhất); KV cache trừu tượng | Zoom MHA là ma trận 6×6 sau softmax, tổng mỗi hàng = 1 (**hình tốt nhất cả bộ**); causal mask có bước "+ Mask (tại đây)" rồi tới ma trận; OAuth lại vẽ kiểu topology với đường đánh số rối mắt; KV cache là chuỗi viên thuốc |
+| D3 Đa dạng | Gần như mọi hình đều là viên thuốc | Có sequence và bảng ma trận | Gần như mọi hình đều là viên thuốc kèm tab, trừ ma trận MHA |
+| D4 Đúng kỹ thuật | Transformer thiếu Add & Norm sau FFN của encoder | Đúng; OAuth có thêm "trình duyệt hệ thống", đúng thực tế | Kích thước tensor đúng (QKᵀ: (2,8,6,6); ghép head: (2,6,512)) |
+| D5 Đọc riêng hình vẫn hiểu | Khá | Tốt ở sequence và ma trận | Tốt ở hình chi tiết; OAuth khó theo dõi |
+| Sửa hình cũ khi hỏi tiếp | Không (vẽ mới) | Không (vẽ mới, có v2) | Không (vẽ mới) |
+| Phần chữ | Dài (4–5k ký tự) ở câu lớn; quá ngắn ở REST (418) | Gọn, đủ ý | Dài, nhiều câu nhắc "trên/dưới" |
+| Chi phí | Trung bình | **Rẻ nhất** ở token ra | **Đắt nhất**: 6–21k token ra, 62–171 s, code 11–25 KB |
+| Chuyển động | Gần như không | Gần như không | Có chấm chạy, tab, bấm từng bước |
+
+## Antigravity Gemini 4 Hydrogen (Medium) so với Neon (Medium)
+Lưu ý: cả lượt Hydrogen chạy trong lúc cửa sổ app bị lỗi thu về **722×862** (bug cửa sổ, xem mục cuối). Vì vậy hình được
+vẽ và chấm trên cột chat hẹp. Số liệu thời gian, token và quyết định có vẽ hay không vẫn dùng được.
+
+| Câu | Neon | Hydrogen |
+|---|---|---|
+| Transformer | 125 s · 15k | 77 s · 15k |
+| Transformer: một layer | 111 s · 14k | 62 s · 12k |
+| Transformer: zoom MHA | 62 s · 6,3k | 35 s · 5,2k |
+| KV cache | 105 s · 11k | 41 s · 7,9k |
+| Causal mask | 89 s · 9,1k | 41 s · 6,6k |
+| Chat 1 triệu user | 144 s · 18k | 65 s · 11k |
+| Hỏi tiếp: region sập | 171 s · 21k (hình mới) | 50 s · 8,2k (hình mới, tự sửa thành v2) |
+| FAQ (lắt léo) | 98 s · vẽ | 50 s · vẽ |
+| OAuth | 135 s · 15k | 53 s · 10k |
+| REST/gRPC/GraphQL | 95 s · 10k | 53 s · 9k |
+| Giá GPU | không vẽ | không vẽ |
+| Python sort | không vẽ | không vẽ |
+
+- **Hydrogen nhanh hơn khoảng 2 lần** và ít token ra hơn khoảng 30%. Quyết định vẽ hay không vẽ giống hệt Neon (cả hai đều
+  vẽ câu FAQ).
+- **Code mỗi hình vẫn lớn: 5–22 KB.** Cách vẽ giống Neon (viên thuốc, tab, chấm chạy), nên cũng cần kit và guide ngắn như Neon.
+- **Chip "Wider than the chat · Expand" (đợt 4) hiện đúng** trong tình huống thật: cột chat hẹp, hình rộng.
+
+## Bug cửa sổ app (ngoài phạm vi Visual)
+- **Bắt được lỗi:** suốt lượt Hydrogen (khoảng 20 phút), khung nhìn là **722×862**; sau đó tự về lại 1536×816. Ở hai lần
+  trước, lỗi biểu hiện là app chỉ vẽ trong góc 722 px.
+- **Trạng thái cửa sổ đã lưu** (`profile/window-state.json`): `bounds` bằng đúng mức tối thiểu 900×600, kèm `maximized: true`.
+- **Vùng làm việc của màn hình đổi giữa hai lần đo** (chiều cao khả dụng 864 → 816, tức thanh taskbar ẩn hoặc hiện).
+- **Nghi vấn:** cửa sổ đang maximize bị Windows khôi phục hoặc đặt lại kích thước khi vùng làm việc thay đổi, rồi
+  `windowState` lưu kích thước sai. Cần một phiên điều tra riêng.
+
+## Kết luận cho plan
+1. **Hình tốt nhất đều không phải viên thuốc:** sequence OAuth (Codex), ma trận mask (Codex), ma trận attention 6×6
+   (Antigravity). Điều này xác nhận P7: dạy agent chọn bố cục theo chủ đề, và có `bf-seq` / `bf-matrix` sẵn trong kit.
+2. **KV cache: cả ba CLI đều vẽ chuỗi viên thuốc.** Hình mẫu P0-d (ma trận lớn dần theo thanh trượt, 1,5 KB) là kiểu cần dạy.
+3. **Antigravity đắt gấp 3–10 lần** vì tự viết tab, chấm chạy và chi tiết cho từng hình. Kit (P2/P3) và guide ngắn (P5) nhắm
+   đúng vào chỗ này.
+4. **Không CLI nào sửa hình cũ** khi được hỏi tiếp, và nhiều câu trả lời vẫn nhắc "trên/dưới". Cần đưa hai điểm này vào
+   guide (P5-b).
+5. **Quy tắc "khi nào vẽ" cần đổi** như P5 (mục 3.5 của plan): Haiku vẽ bài giá GPU nhưng không vẽ causal mask.

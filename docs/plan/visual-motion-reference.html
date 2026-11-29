@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Visual motion reference</title>
+<!-- Design reference for PLAN-visuals-motion-quality-2026-11-29 (P0-c). Not product code: Neon ports the
+     tokens, geometry and timings from here into packages/ui/src/lib/visual. Chart.js is loaded from cdnjs only
+     for this local page; the app bundles its own copy. -->
+<script src="../../../BoxFox-App-canvas/packages/ui/node_modules/chart.js/dist/chart.umd.min.js"></script>
+<script>if (typeof Chart === 'undefined') document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"><\/script>');</script>
+<style>
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bf-bg:#faf9f6; --bf-surface:#ffffff; --bf-surface-2:#f2f1ec; --bf-text:#1b1a17; --bf-text-2:#57544d; --bf-text-3:#837f76;
+  --bf-border:rgba(27,26,23,.12); --bf-border-strong:rgba(27,26,23,.22); --bf-accent:#c85a1b; --bf-on-accent:#fff;
+  --bf-accent-soft:rgba(200,90,27,.12); --bf-ok:#1b7f4b; --bf-danger:#c4362c; --bf-grid:rgba(27,26,23,.08);
+  --bf-chart-1:#c85a1b; --bf-chart-2:#2563eb; --bf-chart-3:#1b7f4b;
+  --bf-shadow:0 1px 2px rgba(27,26,23,.08);
+  --page:#efede7; --card:#ffffff;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bf-bg:#171614; --bf-surface:#201f1c; --bf-surface-2:#2a2824; --bf-text:#edebe7; --bf-text-2:#b5b0a6; --bf-text-3:#847f75;
+  --bf-border:rgba(237,235,231,.12); --bf-border-strong:rgba(237,235,231,.22); --bf-accent:#e57a3c; --bf-on-accent:#171614;
+  --bf-accent-soft:rgba(229,122,60,.18); --bf-ok:#3fb975; --bf-danger:#e55c52; --bf-grid:rgba(237,235,231,.09);
+  --bf-chart-1:#e57a3c; --bf-chart-2:#60a5fa; --bf-chart-3:#3fb975;
+  --bf-shadow:0 1px 2px rgba(0,0,0,.35);
+  --page:#121110; --card:#1b1a18;
+}
+:root {
+  --bf-font-sans:"Inter","Segoe UI",system-ui,sans-serif; --bf-font-mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
+  --dur-fast:120ms; --dur:180ms; --dur-slow:240ms; --dur-enter:320ms;
+  --ease:cubic-bezier(.2,0,0,1); --ease-enter:cubic-bezier(.05,.7,.1,1); --ease-exit:cubic-bezier(.3,0,.8,.15);
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--bf-text);font:13.5px/1.45 var(--bf-font-sans);-webkit-font-smoothing:antialiased}
+.wrap{max-width:820px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:18px;margin:0 0 4px} .lead{color:var(--bf-text-2);margin:0 0 14px}
+.bar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;position:sticky;top:0;z-index:5;background:var(--page);padding:10px 0 12px}
+.seg{position:relative;display:inline-grid;grid-auto-flow:column;grid-auto-columns:1fr;padding:3px;border-radius:999px;background:var(--bf-surface-2);border:1px solid var(--bf-border)}
+.seg button{position:relative;z-index:1;border:0;background:transparent;color:var(--bf-text-2);font:500 12.5px var(--bf-font-sans);padding:6px 14px;border-radius:999px;cursor:pointer;transition:color var(--dur) var(--ease)}
+.seg button[aria-selected="true"]{color:var(--bf-text)}
+.seg .thumb{position:absolute;z-index:0;top:3px;bottom:3px;left:0;border-radius:999px;background:var(--bf-surface);border:1px solid var(--bf-accent);box-shadow:var(--bf-shadow);transition:transform var(--dur-slow) var(--ease),width var(--dur-slow) var(--ease)}
+label.ck{display:inline-flex;gap:6px;align-items:center;color:var(--bf-text-2);font-size:12.5px;cursor:pointer}
+.btn{font:500 12.5px var(--bf-font-sans);color:var(--bf-text);background:var(--bf-surface-2);border:1px solid var(--bf-border-strong);border-radius:8px;padding:6px 12px;cursor:pointer;transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease)}
+.btn:hover{border-color:var(--bf-accent)} .btn:active{transform:translateY(1px)}
+.card{background:var(--card);border:1px solid var(--bf-border);border-radius:14px;margin:0 0 18px;overflow:hidden}
+.card-h{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--bf-border);font-weight:600;font-size:13px}
+.card-h small{font-weight:400;color:var(--bf-text-3)}
+.frame{padding:12px;transition:height var(--dur-slow) var(--ease)}
+.note{font-size:12px;color:var(--bf-text-3);margin:6px 2px 0}
+/* ---------- diagram: shared ---------- */
+svg.dg{display:block;width:100%;height:auto;overflow:visible}
+svg.dg text{font-family:var(--bf-font-sans)}
+/* ---------- diagram: CURRENT (replica of today's recipe) ---------- */
+.cur .grp rect{fill:none;stroke:var(--bf-border);stroke-width:1.25;stroke-dasharray:5 4}
+.cur .grp text{font:italic 11px var(--bf-font-mono);fill:var(--bf-text-3)}
+.cur .pill{fill:var(--bf-surface-2);stroke:var(--bf-border-strong);stroke-width:1.25}
+.cur .node.focus .pill{fill:color-mix(in srgb,var(--bf-accent) 28%,var(--bf-surface));stroke:var(--bf-accent)}
+.cur .t{font-size:15px;font-weight:600;fill:var(--bf-text);text-anchor:middle}
+.cur .s{font:12px var(--bf-font-mono);fill:var(--bf-text-2);text-anchor:middle}
+.cur .edge{fill:none;stroke:var(--bf-text-3);stroke-width:1.4;stroke-dasharray:2 4}
+.cur .lbl rect{fill:var(--bf-surface);stroke:var(--bf-border)}
+.cur .lbl text{font:11.5px var(--bf-font-mono);fill:var(--bf-text-2);text-anchor:middle;dominant-baseline:central}
+.cur .dot{fill:var(--bf-accent)}
+.cur .view{display:none} .cur .view.on{display:inline}
+.cur-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:4px;border-radius:999px;background:var(--bf-surface-2);border:1px solid var(--bf-border);margin-bottom:12px}
+.cur-tabs button{border:1px solid transparent;border-radius:999px;background:transparent;color:var(--bf-text-2);font:500 13px var(--bf-font-sans);padding:8px 10px;cursor:pointer}
+.cur-tabs button[aria-selected="true"]{border-color:var(--bf-accent);background:var(--bf-surface);color:var(--bf-text)}
+/* ---------- diagram: PROPOSED (kit) ---------- */
+.new .grp rect{fill:color-mix(in srgb,var(--bf-text) 2.5%,transparent);stroke:var(--bf-border-strong);stroke-width:1;stroke-dasharray:5 5}
+.new .grp text{font:600 11px var(--bf-font-sans);fill:var(--bf-text-3);letter-spacing:.02em}
+.new .pill{fill:var(--bf-surface-2);stroke:var(--bf-border-strong);stroke-width:1;filter:drop-shadow(var(--bf-shadow));transition:stroke var(--dur-fast) var(--ease),fill var(--dur) var(--ease)}
+.new .node.focus .pill{fill:color-mix(in srgb,var(--bf-accent) 20%,var(--bf-surface));stroke:var(--bf-accent);filter:drop-shadow(0 0 10px color-mix(in srgb,var(--bf-accent) 30%,transparent))}
+.new .t{font-size:14.5px;font-weight:600;fill:var(--bf-text)}
+.new .s{font-size:12px;fill:var(--bf-text-2)}
+.new .s.mono{font-family:var(--bf-font-mono);font-size:11.5px}
+.new .ico{fill:none;stroke:var(--bf-text-2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.new .node.focus .ico{stroke:var(--bf-accent)}
+.new .edge{fill:none;stroke:color-mix(in srgb,var(--bf-text-3) 75%,transparent);stroke-width:2;stroke-dasharray:0 6;stroke-linecap:round;transition:stroke var(--dur) var(--ease),opacity var(--dur) var(--ease)}
+.new .arrow{fill:none;stroke:color-mix(in srgb,var(--bf-text-3) 85%,transparent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.new .lbl rect{fill:var(--bf-surface);stroke:var(--bf-border)}
+.new .lbl text{font:11.5px var(--bf-font-mono);fill:var(--bf-text-2);text-anchor:middle;dominant-baseline:central}
+.new .dot{fill:var(--bf-accent);filter:drop-shadow(0 0 4px var(--bf-accent))}
+.new .node{cursor:default}
+.new .node[data-detail]{cursor:pointer}
+.new .lift{transition:transform var(--dur-fast) var(--ease);transform-box:fill-box;transform-origin:center}
+.new .node[data-detail]:hover .lift{transform:translateY(-1px)}
+.new .node[data-detail]:hover .pill{stroke:color-mix(in srgb,var(--bf-accent) 60%,var(--bf-border-strong))}
+.new .node:focus-visible{outline:none} .new .node:focus-visible .pill{stroke:var(--bf-accent);stroke-width:2}
+.new .node,.new .edge-g,.new .grp{transition:opacity var(--dur) var(--ease)}
+.new .has-focus .node:not(.sel):not(.nb),.new .has-focus .edge-g:not(.hot),.new .has-focus .grp{opacity:.35}
+.new .edge-g.hot .edge{stroke:var(--bf-accent);stroke-dasharray:none;stroke-width:1.8}
+.new .edge-g.hot .arrow{stroke:var(--bf-accent)}
+.new .node.sel .pill{stroke:var(--bf-accent);stroke-width:1.6}
+.new .view{opacity:0;transform:translateY(4px);pointer-events:none;transition:opacity var(--dur-fast) var(--ease-exit),transform var(--dur-fast) var(--ease-exit)}
+.new .view.on{opacity:1;transform:none;pointer-events:auto;transition:opacity 200ms var(--ease-enter) 60ms,transform 200ms var(--ease-enter) 60ms}
+/* entrance */
+@keyframes in-fade{from{opacity:0}to{opacity:1}}
+@keyframes in-pop{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+@keyframes in-rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.new .enter .grp{animation:in-fade 200ms var(--ease-enter) both}
+.new .enter .in{animation:in-pop var(--dur-enter) var(--ease-enter) both;animation-delay:var(--d,0ms);transform-box:fill-box;transform-origin:center}
+.new .enter .edge-g{animation:in-fade 220ms var(--ease-enter) both;animation-delay:var(--d,0ms)}
+.detail{display:flex;gap:12px;align-items:center;justify-content:space-between;margin-top:10px;padding:10px 12px;border:1px solid var(--bf-border);border-radius:12px;background:var(--bf-surface-2);min-height:58px}
+.detail .txt{transition:opacity 160ms var(--ease)} .detail .txt.out{opacity:0}
+.detail b{display:block;font-size:13px} .detail span{color:var(--bf-text-2);font-size:12.5px}
+.ask{font:500 12px var(--bf-font-sans);color:var(--bf-accent);background:transparent;border:1px solid color-mix(in srgb,var(--bf-accent) 60%,transparent);border-radius:999px;padding:6px 12px;cursor:pointer;white-space:nowrap;transition:background var(--dur-fast) var(--ease)}
+.ask:hover{background:var(--bf-accent-soft)}
+/* tiles */
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:12px}
+.kpi{border:1px solid var(--bf-border);border-radius:12px;padding:10px 12px;background:var(--bf-surface-2)}
+.kpi .l{font-size:12px;color:var(--bf-text-2)} .kpi .v{font:600 18px var(--bf-font-mono)}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{border:1px solid var(--bf-border);border-radius:12px;padding:12px;background:var(--bf-surface-2)}
+.tile h4{margin:0 0 8px;font-size:13px}
+.apps{display:flex;gap:8px}
+.app{flex:1;border-radius:9px;padding:8px;text-align:center;background:var(--bf-surface);border:1px solid var(--bf-border);font-size:12.5px}
+.new .app,.new .tile{transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),color var(--dur) var(--ease),opacity var(--dur) var(--ease)}
+.new .app[data-status="down"]{background:color-mix(in srgb,var(--bf-danger) 14%,var(--bf-surface));border-color:color-mix(in srgb,var(--bf-danger) 55%,transparent);color:var(--bf-danger)}
+.new .app[data-status="ok"]{border-color:color-mix(in srgb,var(--bf-ok) 45%,transparent)}
+.cur .app[data-status="down"]{border-style:dashed;border-color:var(--bf-chart-2)}
+.badge{display:inline-block;margin-left:6px;font:600 10.5px var(--bf-font-sans);padding:1px 6px;border-radius:999px;vertical-align:1px}
+.new .badge{animation:in-rise 200ms var(--ease-enter) both}
+.badge.down{background:color-mix(in srgb,var(--bf-danger) 18%,transparent);color:var(--bf-danger)}
+.badge.ok{background:color-mix(in srgb,var(--bf-ok) 18%,transparent);color:var(--bf-ok)}
+.new .enter-block>*{animation:in-rise var(--dur-enter) var(--ease-enter) both;animation-delay:calc(var(--i,0) * 40ms)}
+/* reduced motion */
+:root[data-motion="reduced"] .new *{animation-duration:120ms!important;animation-delay:0ms!important;transition-duration:0ms!important}
+:root[data-motion="reduced"] .new .enter .in,:root[data-motion="reduced"] .new .enter-block>*{animation-name:in-fade!important}
+.legend{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;font-size:12.5px;color:var(--bf-text-2);margin:8px 2px 0}
+.legend b{color:var(--bf-text);font-weight:600}
+@media (max-width:640px){.kpis{grid-template-columns:repeat(2,1fr)}.tiles{grid-template-columns:1fr}.legend{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Mẫu tham chiếu: Visual mềm mại</h1>
+  <p class="lead">Bật "Hiện tại" và "Đề xuất" để so sánh. Ở chế độ Đề xuất, thử đổi tab, rê chuột lên nút, bấm một nút sơ đồ, bấm "Mô phỏng lỗi" và "Phát lại".</p>
+  <div class="bar">
+    <div class="seg" id="mode" role="tablist" aria-label="Chế độ"><span class="thumb"></span><button role="tab" data-v="cur">Hiện tại</button><button role="tab" data-v="new" aria-selected="true">Đề xuất</button></div>
+    <div class="seg" id="theme" role="tablist" aria-label="Giao diện"><span class="thumb"></span><button role="tab" data-v="dark" aria-selected="true">Tối</button><button role="tab" data-v="light">Sáng</button></div>
+    <label class="ck"><input type="checkbox" id="rm"> Giảm chuyển động</label>
+    <button class="btn" id="replay" type="button">Phát lại</button>
+  </div>
+
+  <div class="card"><div class="card-h">Ba cách triển khai MCP server <small id="dg-note"></small></div>
+    <div class="frame" id="dg-frame"></div></div>
+  <div class="card"><div class="card-h">Doanh thu theo tháng năm 2025 <small>Chart.js 4</small></div>
+    <div class="frame"><div style="position:relative;height:280px"><canvas id="chart"></canvas></div><p class="note">Nguồn: số liệu shop cung cấp.</p></div></div>
+  <div class="card"><div class="card-h">KPI và trạng thái</div>
+    <div class="frame" id="tiles-frame"></div></div>
+
+  <div class="legend">
+    <b>Thông số đang dùng</b><span>Khớp mục 2.2–2.4 của PLAN-visuals-motion-quality-2026-11-29.md</span>
+    <b>Xuất hiện</b><span>nhóm 200 ms → nút 320 ms, cách nhau 45 ms → đường + nhãn 220 ms → chấm chạy</span>
+    <b>Đổi tab</b><span>view cũ mờ 120 ms, view mới 200 ms + nhích 4 px; nền chọn trượt 240 ms; chiều cao giữ nguyên</span>
+    <b>Chấm chạy</b><span>~120 px/s (1,2–3,2 s/đoạn), easing (.45,0,.2,1), mờ hai đầu, nghỉ 15% mỗi vòng</span>
+    <b>Đường nối</b><span>chấm tròn, góc bo r = 12, mũi tên chữ V; nhãn tự co, đặt giữa đoạn dài nhất</span>
+    <b>Nút</b><span>tự nới theo chữ (+40), bóng nhẹ, rê chuột nhích 1 px; bấm → phần khác mờ 35%</span>
+  </div>
+</div>
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const S = { mode: 'new', theme: 'dark', reduced: false, tab: 0 };
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const el = (tag, attrs = {}, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+
+// ---------- segmented controls with sliding thumb ----------
+function seg(id, onPick) {
+  const root = document.getElementById(id), thumb = root.querySelector('.thumb'), btns = [...root.querySelectorAll('button')];
+  const place = () => { const a = btns.find(b => b.getAttribute('aria-selected') === 'true') || btns[0]; thumb.style.width = a.offsetWidth + 'px'; thumb.style.transform = `translateX(${a.offsetLeft}px)`; };
+  btns.forEach(b => b.addEventListener('click', () => { btns.forEach(x => x.setAttribute('aria-selected', String(x === b))); place(); onPick(b.dataset.v); }));
+  requestAnimationFrame(place); return place;
+}
+
+// ---------- icons (simple hand-drawn strokes, 16x16) ----------
+const ICONS = {
+  bot: 'M4 6h8a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM8 6V3M6 10h.01M10 10h.01',
+  server: 'M3 2h10a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM3 9h10a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1zM5 4.5h.01M5 11.5h.01',
+  db: 'M2 4c0-1.1 2.7-2 6-2s6 .9 6 2-2.7 2-6 2-6-.9-6-2zM2 4v8c0 1.1 2.7 2 6 2s6-.9 6-2V4M2 8c0 1.1 2.7 2 6 2s6-.9 6-2',
+  user: 'M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM2.5 14.5c.6-2.6 2.8-4 5.5-4s4.9 1.4 5.5 4',
+  shield: 'M8 1.5 13.5 4v4c0 3.2-2.3 5.6-5.5 6.5C4.8 13.6 2.5 11.2 2.5 8V4z',
+};
+
+// ---------- diagram spec (what an agent would declare) ----------
+const VIEWS = [
+  { tab: 'Local (stdio)',
+    groups: [{ label: 'Máy local · 127.0.0.1', contains: ['a', 'm', 'd'] }],
+    nodes: [
+      { id: 'a', x: 170, y: 70, t: 'LangGraph Agent', s: 'Python · MCP client', icon: 'bot', d: ['Agent', 'Khởi động MCP server như tiến trình con và gọi tool qua stdin/stdout.'] },
+      { id: 'm', x: 520, y: 70, t: 'MCP server', s: 'Tiến trình con', icon: 'server', focus: true, d: ['MCP server', 'Sống cùng vòng đời với agent; không mở cổng mạng nào.'] },
+      { id: 'd', x: 520, y: 200, t: 'Database', s: 'localhost:5432', mono: true, icon: 'db', d: ['Database', 'Chỉ MCP server được nối tới; agent không giữ thông tin đăng nhập DB.'] }],
+    edges: [{ from: 'a', to: 'm', label: 'stdio · pipe', flow: 1 }, { from: 'm', to: 'd', label: 'TCP :5432', flow: 2 }] },
+  { tab: '1 EC2 (Docker)',
+    groups: [{ label: 'EC2 · Docker Compose', contains: ['p', 'g', 'm', 'd'] }],
+    nodes: [
+      { id: 'u', x: 130, y: 40, t: 'Người dùng', s: 'Internet', icon: 'user', d: ['Người dùng', 'Gọi API qua HTTPS; không thấy MCP server.'] },
+      { id: 'p', x: 130, y: 180, t: 'Reverse proxy', s: 'TLS :443', mono: true, icon: 'shield', d: ['Reverse proxy', 'Kết thúc TLS rồi chuyển vào mạng nội bộ của Docker.'] },
+      { id: 'g', x: 365, y: 180, t: 'Agent', s: 'Container :8080', mono: true, icon: 'bot', d: ['Agent', 'Gọi MCP qua Streamable HTTP trong mạng Docker.'] },
+      { id: 'm', x: 590, y: 180, t: 'MCP server', s: 'Container :8000', mono: true, icon: 'server', focus: true, d: ['MCP server', 'Một container dùng chung cho mọi worker của agent.'] },
+      { id: 'd', x: 590, y: 300, t: 'Database', s: 'Container :5432', mono: true, icon: 'db', d: ['Database', 'Volume riêng; chỉ MCP server có quyền đọc ghi.'] }],
+    edges: [{ from: 'u', to: 'p', label: 'HTTPS :443', flow: 1 }, { from: 'p', to: 'g', label: ':8080', flow: 2 }, { from: 'g', to: 'm', label: 'HTTP :8000', flow: 3 }, { from: 'm', to: 'd', label: 'TCP :5432', flow: 4 }] },
+  { tab: '2 EC2 (VPC)',
+    groups: [
+      { label: 'VPC · 10.0.0.0/16', contains: ['p', 'g', 'm', 'd'], pad: 16, top: 30 },
+      { label: 'Public subnet', contains: ['p', 'g'] },
+      { label: 'Private subnet · SG-MCP', contains: ['m', 'd'] }],
+    nodes: [
+      { id: 'u', x: 130, y: 40, t: 'Người dùng', s: 'Internet', icon: 'user', d: ['Người dùng', 'Chỉ chạm được ALB ở public subnet.'] },
+      { id: 'p', x: 130, y: 200, t: 'ALB', s: 'HTTPS :443', mono: true, icon: 'shield', d: ['ALB', 'Điểm vào duy nhất từ Internet.'] },
+      { id: 'g', x: 345, y: 200, t: 'EC2 #1 · Agent', s: 'SG-Agent', icon: 'bot', d: ['EC2 #1', 'Chạy agent; gọi MCP qua IP riêng kèm token.'] },
+      { id: 'm', x: 590, y: 200, t: 'EC2 #2 · MCP', s: 'Không có IP public', icon: 'server', focus: true, d: ['EC2 #2', 'SG-MCP chỉ nhận lưu lượng từ SG-Agent, cổng 8000.'] },
+      { id: 'd', x: 590, y: 322, t: 'RDS', s: 'Private · :5432', mono: true, icon: 'db', d: ['RDS', 'Không ra Internet; chỉ EC2 #2 kết nối được.'] }],
+    edges: [{ from: 'u', to: 'p', label: 'HTTPS :443', flow: 1 }, { from: 'p', to: 'g', label: ':8080', flow: 2 }, { from: 'g', to: 'm', label: 'HTTPS + token', flow: 3 }, { from: 'm', to: 'd', label: 'TCP :5432', flow: 4 }] },
+];
+
+// ---------- geometry (pure; this is what P3 ports and unit-tests) ----------
+function route(A, B, gap) {
+  const dx = B.x - A.x, dy = B.y - A.y;
+  if (Math.abs(dy) < 2) { const s = Math.sign(dx); return [[A.x + s * (A.w / 2 + gap), A.y], [B.x - s * (B.w / 2 + gap), B.y]]; }
+  if (Math.abs(dx) < 2) { const s = Math.sign(dy); return [[A.x, A.y + s * (A.h / 2 + gap)], [B.x, B.y - s * (B.h / 2 + gap)]]; }
+  const sx = Math.sign(dx), sy = Math.sign(dy);
+  return [[A.x + sx * (A.w / 2 + gap), A.y], [B.x, A.y], [B.x, B.y - sy * (B.h / 2 + gap)]];
+}
+function roundedPath(pts, r) {
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1], [cx, cy] = pts[i], [nx, ny] = pts[i + 1];
+    const l1 = Math.hypot(cx - px, cy - py), l2 = Math.hypot(nx - cx, ny - cy), rr = Math.min(r, l1 / 2, l2 / 2);
+    const ax = cx - (cx - px) / l1 * rr, ay = cy - (cy - py) / l1 * rr, bx = cx + (nx - cx) / l2 * rr, by = cy + (ny - cy) / l2 * rr;
+    d += ` L${ax},${ay} Q${cx},${cy} ${bx},${by}`;
+  }
+  const last = pts[pts.length - 1]; return d + ` L${last[0]},${last[1]}`;
+}
+function sharpPath(pts) { return 'M' + pts.map(p => p.join(',')).join(' L'); }
+function longestSegMid(pts) {
+  let best = null, bl = -1;
+  for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (l > bl) { bl = l; best = [(pts[i][0] + pts[i + 1][0]) / 2, (pts[i][1] + pts[i + 1][1]) / 2]; } }
+  return best;
+}
+// label placement: on the longest segment, away from group borders; above the line when the segment is too short
+function crossesBorder(b, groups) {
+  return groups.some(g => {
+    const inX = (x) => x > b.x && x < b.x + b.w, inY = (y) => y > b.y && y < b.y + b.h;
+    const ovX = b.x < g.x + g.w && b.x + b.w > g.x, ovY = b.y < g.y + g.h && b.y + b.h > g.y;
+    return (ovX && (inY(g.y) || inY(g.y + g.h))) || (ovY && (inX(g.x) || inX(g.x + g.w)));
+  });
+}
+function placeLabel(pts, lw, groups) {
+  let i0 = 0, bl = -1;
+  for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (l > bl) { bl = l; i0 = i; } }
+  const [a, b] = [pts[i0], pts[i0 + 1]], horiz = Math.abs(a[1] - b[1]) < 1;
+  const at = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+  if (horiz && lw + 12 > bl) { const m = at(0.5); return [m[0], m[1] - 18]; }
+  for (const t of [0.5, 0.38, 0.62, 0.28, 0.72]) { const p = at(t); if (!crossesBorder({ x: p[0] - lw / 2 - 3, y: p[1] - 13, w: lw + 6, h: 26 }, groups)) return p; }
+  return at(0.5);
+}
+const segHitsBox =(pts, b) => pts.slice(1).some((p, i) => { const q = pts[i]; const x1 = Math.min(p[0], q[0]), x2 = Math.max(p[0], q[0]), y1 = Math.min(p[1], q[1]), y2 = Math.max(p[1], q[1]); return x2 >= b.x && x1 <= b.x + b.w && y2 >= b.y && y1 <= b.y + b.h; });
+
+// ---------- diagram builder ----------
+function buildDiagram(host) {
+  host.innerHTML = '';
+  const isNew = S.mode === 'new', reduced = S.reduced;
+  const wrap = document.createElement('div'); wrap.className = isNew ? 'new' : 'cur'; host.appendChild(wrap);
+  const tabs = document.createElement('div');
+  if (isNew) { tabs.className = 'seg'; tabs.style.display = 'grid'; tabs.style.marginBottom = '12px'; tabs.innerHTML = '<span class="thumb"></span>'; }
+  else tabs.className = 'cur-tabs';
+  tabs.setAttribute('role', 'tablist'); wrap.appendChild(tabs);
+  VIEWS.forEach((v, i) => { const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'tab'); b.textContent = v.tab; b.setAttribute('aria-selected', String(i === S.tab)); tabs.appendChild(b); });
+  const W = 720; const svgs = []; let shared = null;
+  const svg = el('svg', { class: 'dg', viewBox: `0 0 ${W} 400`, role: 'img', 'aria-label': 'Ba cách triển khai MCP server' }, wrap);
+  const defs = el('defs', {}, svg);
+  if (isNew) { const mk = el('marker', { id: 'chev', viewBox: '0 0 10 10', refX: 7, refY: 5, markerWidth: 9, markerHeight: 9, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' }, defs); el('path', { class: 'arrow', d: 'M2.5,1.8 L7.5,5 L2.5,8.2' }, mk); }
+  else { const mk = el('marker', { id: 'tri', viewBox: '0 0 10 10', refX: 8.5, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' }, defs); el('path', { d: 'M1,1.5 L9,5 L1,8.5 Z', fill: css('--bf-text-3') }, mk); }
+  const views = [];
+  VIEWS.forEach((spec, vi) => {
+    const g = el('g', { class: 'view' + (vi === S.tab ? ' on' : '') }, svg); views.push(g);
+    const lay = el('g', {}, g); // translated later to centre shorter views (new mode)
+    const nodes = {};
+    const gGroups = el('g', {}, lay), gEdges = el('g', {}, lay), gNodes = el('g', {}, lay);
+    // nodes first (need sizes to place groups and edges)
+    spec.nodes.forEach((n, ni) => {
+      const ng = el('g', { class: 'node' + (n.focus ? ' focus' : ''), 'data-id': n.id }, gNodes);
+      if (isNew && n.d) { ng.setAttribute('data-detail', ''); ng.setAttribute('tabindex', '0'); }
+      const inG = el('g', { class: 'in', style: `--d:${60 + ni * 45}ms` }, ng), lift = el('g', { class: 'lift' }, inG);
+      const pill = el('rect', { class: 'pill' }, lift);
+      const t = el('text', { class: 't', x: n.x, y: n.y - 4 }, lift); t.textContent = n.t;
+      const s = el('text', { class: 's' + (isNew && n.mono ? ' mono' : ''), x: n.x, y: n.y + 14 }, lift); s.textContent = n.s;
+      const h = 64; let w;
+      if (isNew) {
+        const tw = Math.max(t.getBBox().width, s.getBBox().width), iw = n.icon ? 24 : 0;
+        w = Math.max(150, Math.ceil(tw + iw + 40));
+        const start = n.x - (iw + tw) / 2;
+        t.setAttribute('x', start + iw); s.setAttribute('x', start + iw);
+        if (n.icon) { const ic = el('g', { transform: `translate(${start - 2},${n.y - 8})` }, lift); el('path', { class: 'ico', d: ICONS[n.icon] }, ic); }
+      } else { w = 190; } // today: agent picks a fixed width, text may overflow
+      pill.setAttribute('x', n.x - w / 2); pill.setAttribute('y', n.y - h / 2); pill.setAttribute('width', w); pill.setAttribute('height', h); pill.setAttribute('rx', h / 2);
+      nodes[n.id] = { ...n, w, h, g: ng };
+    });
+    // groups: bounds from members
+    const groupBoxes = [];
+    spec.groups.forEach(gr => {
+      const mem = gr.contains.map(id => nodes[id]); const pad = gr.pad ?? 18, top = gr.top ?? 26;
+      let x1 = Math.min(...mem.map(m => m.x - m.w / 2)) - pad, x2 = Math.max(...mem.map(m => m.x + m.w / 2)) + pad;
+      let y1 = Math.min(...mem.map(m => m.y - m.h / 2)) - pad - top, y2 = Math.max(...mem.map(m => m.y + m.h / 2)) + pad;
+      // outer groups wrap inner ones
+      groupBoxes.forEach(b => { if (gr.contains.some(id => b.ids.includes(id)) && gr.contains.length > b.ids.length) { x1 = Math.min(x1, b.x - pad); x2 = Math.max(x2, b.x + b.w + pad); y1 = Math.min(y1, b.y - top); y2 = Math.max(y2, b.y + b.h + pad); } });
+      groupBoxes.push({ x: x1, y: y1, w: x2 - x1, h: y2 - y1, label: gr.label, ids: gr.contains });
+    });
+    // outer groups were computed first in spec order; recompute so outer wraps inner regardless of order
+    for (const outer of groupBoxes) for (const inner of groupBoxes) if (outer !== inner && inner.ids.every(id => outer.ids.includes(id)) && outer.ids.length > inner.ids.length) {
+      const pad = 14, top = 28; const x1 = Math.min(outer.x, inner.x - pad), y1 = Math.min(outer.y, inner.y - top), x2 = Math.max(outer.x + outer.w, inner.x + inner.w + pad), y2 = Math.max(outer.y + outer.h, inner.y + inner.h + pad);
+      Object.assign(outer, { x: x1, y: y1, w: x2 - x1, h: y2 - y1 });
+    }
+    // edges
+    const edgePts = [];
+    spec.edges.forEach((e, ei) => {
+      const A = nodes[e.from], B = nodes[e.to]; const pts = route(A, B, isNew ? 5 : 3); edgePts.push(pts);
+      const eg = el('g', { class: 'edge-g', 'data-from': e.from, 'data-to': e.to, style: `--d:${60 + spec.nodes.length * 45 + 80 + ei * 40}ms` }, gEdges);
+      const id = `e${vi}-${ei}`;
+      el('path', { id, class: 'edge', d: isNew ? roundedPath(pts, 12) : sharpPath(pts), 'marker-end': `url(#${isNew ? 'chev' : 'tri'})` }, eg);
+      let mid = isNew ? longestSegMid(pts) : [(pts[0][0] + pts[pts.length - 1][0]) / 2, (pts[0][1] + pts[pts.length - 1][1]) / 2];
+      const lg = el('g', { class: 'lbl' }, eg); const lr = el('rect', { height: 20, rx: 10 }, lg); const lt = el('text', { x: mid[0], y: mid[1] }, lg); lt.textContent = e.label;
+      const lw = isNew ? Math.ceil(lt.getBBox().width + 18) : 100; // today: fixed pill width
+      if (isNew) mid = placeLabel(pts, lw, groupBoxes);
+      lt.setAttribute('x', mid[0]); lt.setAttribute('y', mid[1]);
+      lr.setAttribute('x', mid[0] - lw / 2); lr.setAttribute('y', mid[1] - 10); lr.setAttribute('width', lw);
+      // flow dot
+      if (!reduced) {
+        const len = Math.hypot(...[0, 1].map(k => pts[pts.length - 1][k] - pts[0][k])) + (pts.length > 2 ? 40 : 0);
+        const dot = el('circle', { class: 'dot', r: isNew ? 3 : 3.2 });
+        eg.insertBefore(dot, lg); // paint order: edge → dot → label pill
+        if (isNew) {
+          const dur = Math.min(3.2, Math.max(1.2, len / 120)) / 0.85; const begin = (0.75 + (e.flow - 1) * 0.35).toFixed(2);
+          const am = el('animateMotion', { dur: dur.toFixed(2) + 's', repeatCount: 'indefinite', begin: begin + 's', calcMode: 'spline', keyPoints: '0;1;1', keyTimes: '0;0.85;1', keySplines: '.45 0 .2 1;0 0 1 1' }, dot);
+          el('mpath', { href: '#' + id }, am);
+          el('animate', { attributeName: 'opacity', values: '0;1;1;0;0', keyTimes: '0;.1;.75;.85;1', dur: dur.toFixed(2) + 's', repeatCount: 'indefinite', begin: begin + 's' }, dot);
+          dot.setAttribute('opacity', '0');
+        } else {
+          const am = el('animateMotion', { dur: '1.8s', repeatCount: 'indefinite', begin: ((e.flow - 1) * 0.45) + 's' }, dot); el('mpath', { href: '#' + id }, am);
+        }
+      }
+    });
+    // group rects + labels (new: move label to top-right if an edge passes through it)
+    groupBoxes.forEach(b => {
+      const gg = el('g', { class: 'grp' }, gGroups);
+      el('rect', { x: b.x, y: b.y, width: b.w, height: b.h, rx: isNew ? 16 : 14 }, gg);
+      const t = el('text', { x: b.x + 14, y: b.y + 18 }, gg); t.textContent = b.label;
+      if (isNew) {
+        const bb = t.getBBox(); const box = { x: bb.x - 4, y: bb.y - 4, w: bb.width + 8 + 28, h: bb.height + 8 };
+        if (edgePts.some(p => segHitsBox(p, box))) { t.setAttribute('x', b.x + b.w - 14); t.setAttribute('text-anchor', 'end'); }
+      }
+    });
+    // view extent
+    const bb = lay.getBBox(); views[vi].ext = { top: bb.y, bottom: bb.y + bb.height }; views[vi].lay = lay;
+  });
+  // viewBox: new = one shared height for all views (no jump), shorter views centred; cur = per-view height
+  const tops = views.map(v => v.ext.top), bottoms = views.map(v => v.ext.bottom);
+  const setVB = (i) => {
+    if (isNew) {
+      const H = Math.max(...bottoms.map((b, k) => b - tops[k])) + 24;
+      views.forEach((v, k) => { const hk = v.ext.bottom - v.ext.top; v.lay.setAttribute('transform', `translate(0,${(H - hk) / 2 - v.ext.top})`); });
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    } else {
+      svg.setAttribute('viewBox', `0 0 ${W} ${Math.ceil(views[i].ext.bottom + 20)}`);
+    }
+  };
+  setVB(S.tab);
+  // entrance
+  if (isNew) { svg.classList.add('enter'); }
+  // tabs
+  const btns = [...tabs.querySelectorAll('button')]; const thumb = tabs.querySelector('.thumb');
+  const placeThumb = () => { if (!thumb) return; const a = btns[S.tab]; thumb.style.width = a.offsetWidth + 'px'; thumb.style.transform = `translateX(${a.offsetLeft - 3}px)`; };
+  btns.forEach((b, i) => b.addEventListener('click', () => {
+    S.tab = i; btns.forEach((x, k) => x.setAttribute('aria-selected', String(k === i))); placeThumb();
+    views.forEach((v, k) => v.classList.toggle('on', k === i)); setVB(i); clearFocus();
+    if (isNew) { svg.classList.remove('enter'); void svg.getBBox(); svg.classList.add('enter'); }
+  }));
+  if (thumb) { thumb.style.left = '3px'; requestAnimationFrame(placeThumb); }
+  // detail panel + focus (new only)
+  let detail = null, clearFocus = () => {};
+  if (isNew) {
+    detail = document.createElement('div'); detail.className = 'detail';
+    detail.innerHTML = '<div class="txt"><b>Bấm vào một khối để xem vai trò</b><span>Phần liên quan sẽ nổi lên, phần còn lại mờ đi.</span></div><button class="ask" type="button">Hỏi sâu hơn</button>';
+    wrap.appendChild(detail);
+    const txt = detail.querySelector('.txt');
+    const swap = (title, body) => { txt.classList.add('out'); setTimeout(() => { txt.innerHTML = `<b>${title}</b><span>${body}</span>`; txt.classList.remove('out'); }, 160); };
+    clearFocus = () => { views.forEach(v => { v.classList.remove('has-focus'); v.querySelectorAll('.sel,.nb,.hot').forEach(x => x.classList.remove('sel', 'nb', 'hot')); }); };
+    views.forEach((v, vi) => v.querySelectorAll('.node[data-detail]').forEach(ng => {
+      const act = () => {
+        const id = ng.dataset.id; const was = ng.classList.contains('sel'); clearFocus();
+        if (was) { swap('Bấm vào một khối để xem vai trò', 'Phần liên quan sẽ nổi lên, phần còn lại mờ đi.'); return; }
+        v.classList.add('has-focus'); ng.classList.add('sel');
+        v.querySelectorAll('.edge-g').forEach(eg => { if (eg.dataset.from === id || eg.dataset.to === id) { eg.classList.add('hot'); const other = eg.dataset.from === id ? eg.dataset.to : eg.dataset.from; v.querySelector(`.node[data-id="${other}"]`)?.classList.add('nb'); } });
+        const n = VIEWS[vi].nodes.find(x => x.id === id); swap(n.d[0], n.d[1]);
+      };
+      ng.addEventListener('click', act); ng.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); act(); } });
+    }));
+  }
+  document.getElementById('dg-note').textContent = isNew ? 'đề xuất: cùng chiều cao mọi tab, nút tự vừa chữ' : 'hiện tại: mỗi tab một chiều cao';
+}
+
+// ---------- chart ----------
+let chart;
+function buildChart() {
+  if (chart) chart.destroy();
+  if (typeof Chart === 'undefined') { document.getElementById('chart').replaceWith(Object.assign(document.createElement('p'), { className: 'note', textContent: 'Không nạp được Chart.js (cần repo BoxFox-App-canvas cạnh repo này, hoặc có mạng).' })); return; }
+  const vals = [120, 135, 128, 150, 172, 168, 190, 205, 198, 220, 240, 265];
+  const isNew = S.mode === 'new', c1 = css('--bf-chart-1'), t2 = css('--bf-text-2'), grid = css('--bf-grid');
+  const ctx = document.getElementById('chart');
+  if (!isNew) {
+    chart = new Chart(ctx, { type: 'line', data: { labels: vals.map((_, i) => String(i + 1)), datasets: [{ label: 'Doanh thu (triệu đồng)', data: vals, borderColor: c1, backgroundColor: c1, pointRadius: vals.map((_, i) => i === 11 ? 6 : 3) }] },
+      options: { maintainAspectRatio: false, animation: S.reduced ? false : {}, scales: { x: { ticks: { color: t2 }, grid: { color: grid }, title: { display: true, text: 'Tháng', color: t2 } }, y: { ticks: { color: t2 }, grid: { color: grid }, title: { display: true, text: 'Triệu đồng', color: t2 } } }, plugins: { legend: { labels: { color: css('--bf-text') } } } } });
+    return;
+  }
+  // proposed defaults (P4): font, tooltip, legend, monotone line, gradient, staggered draw-in, padding
+  const font = { family: css('--bf-font-sans'), size: 12 };
+  const area = ctx.getContext('2d').createLinearGradient(0, 0, 0, 260);
+  area.addColorStop(0, c1 + '3d'); area.addColorStop(1, c1 + '00');
+  const delayed = new Set();
+  chart = new Chart(ctx, {
+    type: 'line',
+    data: { labels: vals.map((_, i) => 'T' + (i + 1)), datasets: [{ label: 'Doanh thu (triệu đồng)', data: vals, borderColor: c1, backgroundColor: area, fill: true, borderWidth: 2.25, cubicInterpolationMode: 'monotone', borderCapStyle: 'round', borderJoinStyle: 'round', clip: false,
+      pointRadius: vals.map((_, i) => i === 11 ? 5 : 3), pointHoverRadius: 6, pointBackgroundColor: c1, pointBorderColor: css('--card'), pointBorderWidth: 2, pointHitRadius: 10 }] },
+    options: {
+      maintainAspectRatio: false, layout: { padding: { top: 8, right: 16 } },
+      interaction: { mode: 'index', intersect: false },
+      animation: S.reduced ? false : { duration: 700, easing: 'easeOutQuart', delay: (c) => { if (c.type !== 'data' || c.mode !== 'default' || delayed.has(c.dataIndex)) return 0; delayed.add(c.dataIndex); return Math.min(400, c.dataIndex * 35); } },
+      transitions: { active: { animation: { duration: 150 } } },
+      scales: {
+        x: { ticks: { color: t2, font }, grid: { display: false }, border: { display: false } },
+        y: { beginAtZero: false, ticks: { color: t2, font, padding: 6 }, grid: { color: grid }, border: { display: false }, title: { display: true, text: 'Triệu đồng', color: t2, font } } },
+      plugins: {
+        legend: { labels: { color: t2, font, usePointStyle: true, pointStyle: 'circle', boxWidth: 8, boxHeight: 8, padding: 14 } },
+        tooltip: { backgroundColor: css('--bf-surface'), titleColor: css('--bf-text'), bodyColor: t2, borderColor: css('--bf-border-strong'), borderWidth: 1, cornerRadius: 10, padding: 10, boxPadding: 4, usePointStyle: true, titleFont: { ...font, weight: '600' }, bodyFont: font, caretSize: 6 },
+      },
+    },
+  });
+}
+
+// ---------- KPI + status tiles ----------
+function buildTiles() {
+  const host = document.getElementById('tiles-frame'); const isNew = S.mode === 'new';
+  host.innerHTML = `<div class="${isNew ? 'new' : 'cur'}"><div class="kpis ${isNew ? 'enter-block' : ''}">
+    ${[['Tổng năm', 2191, ' tr'], ['Trung bình/tháng', 182.6, ' tr'], ['Tăng T1→T12', 120.8, '%'], ['Tháng tốt nhất', 265, ' tr']].map(([l, v, u], i) => `<div class="kpi" style="--i:${i}"><div class="l">${l}</div><div class="v" data-to="${v}" data-u="${u}">${fmt(v)}${u}</div></div>`).join('')}
+    </div><div class="tiles ${isNew ? 'enter-block' : ''}">
+    <div class="tile" style="--i:4"><h4>Nhiều app trên 1 EC2</h4><div class="apps"><div class="app" data-k="s">App A</div><div class="app" data-k="s">App B</div></div></div>
+    <div class="tile" style="--i:5"><h4>Mỗi app 1 EC2</h4><div class="apps"><div class="app" data-k="a">App A</div><div class="app">App B</div></div></div>
+    </div><div style="margin-top:12px"><button class="btn" id="fail" type="button">Mô phỏng lỗi một EC2</button></div></div>`;
+  if (isNew && !S.reduced) host.querySelectorAll('.v').forEach(v => countUp(v, +v.dataset.to, v.dataset.u));
+  let down = false;
+  host.querySelector('#fail').addEventListener('click', (ev) => {
+    down = !down; ev.target.textContent = down ? 'Khôi phục' : 'Mô phỏng lỗi một EC2';
+    host.querySelectorAll('.app').forEach(a => {
+      const hit = down && (a.dataset.k === 's' || a.dataset.k === 'a');
+      a.dataset.status = hit ? 'down' : (down ? 'ok' : '');
+      a.innerHTML = a.textContent.replace(/ dừng| chạy/g, '').replace(/(App [AB]).*/, '$1') + (down ? (isNew ? `<span class="badge ${hit ? 'down' : 'ok'}">${hit ? 'dừng' : 'chạy'}</span>` : (hit ? ' dừng' : '')) : '');
+    });
+  });
+}
+const fmt = (v) => v % 1 ? v.toFixed(1).replace('.', ',') : v.toLocaleString('vi-VN');
+function countUp(node, to, u) { const t0 = performance.now(), d = 600; const step = (t) => { const k = Math.min(1, (t - t0) / d), e = 1 - Math.pow(1 - k, 3); node.textContent = fmt(+(to * e).toFixed(to % 1 ? 1 : 0)) + u; if (k < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); }
+
+// ---------- wiring ----------
+function renderAll() { buildDiagram(document.getElementById('dg-frame')); buildChart(); buildTiles(); }
+seg('mode', v => { S.mode = v; renderAll(); });
+seg('theme', v => { S.theme = v; document.documentElement.dataset.theme = v; renderAll(); });
+document.getElementById('rm').addEventListener('change', e => { S.reduced = e.target.checked; document.documentElement.dataset.motion = S.reduced ? 'reduced' : 'full'; renderAll(); });
+document.getElementById('replay').addEventListener('click', renderAll);
+if (matchMedia('(prefers-reduced-motion: reduce)').matches) { S.reduced = true; document.getElementById('rm').checked = true; document.documentElement.dataset.motion = 'reduced'; }
+renderAll();
+</script>
+</body>
+</html>

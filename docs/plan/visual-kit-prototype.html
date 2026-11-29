@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<!-- Same CSP as BoxFox visual frames (lib/visual/doc.ts VISUAL_CSP): proves the kit needs no eval and no network. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Visual kit prototype</title>
+<!-- P0-d of PLAN-visuals-motion-quality-2026-11-29: design prototype, not product code.
+     Layer 1 (style) = .bf-node[data-shape][data-kind]; layer 2 (layout) = plain HTML flex/grid chosen by the author;
+     layer 3 (wires, legend, matrices, sequence, motion) = the kit script below. -->
+<style>
+:root, :root[data-theme="light"] {
+  color-scheme: light;
+  --bf-surface:#ffffff; --bf-surface-2:#f2f1ec; --bf-text:#1b1a17; --bf-text-2:#57544d; --bf-text-3:#837f76;
+  --bf-border:rgba(27,26,23,.12); --bf-border-strong:rgba(27,26,23,.22); --bf-accent:#c85a1b; --bf-accent-soft:rgba(200,90,27,.12);
+  --k-io:#8a857c; --k-compute:#6a5ae0; --k-transform:#1f8a63; --k-service:#2f74c9; --k-store:#b7801b; --k-security:#c4473c;
+  --mix:16%; --page:#efede7; --card:#ffffff;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bf-surface:#201f1c; --bf-surface-2:#2a2824; --bf-text:#edebe7; --bf-text-2:#b5b0a6; --bf-text-3:#847f75;
+  --bf-border:rgba(237,235,231,.12); --bf-border-strong:rgba(237,235,231,.22); --bf-accent:#e57a3c; --bf-accent-soft:rgba(229,122,60,.18);
+  --k-io:#9b968c; --k-compute:#8b7cf6; --k-transform:#34b386; --k-service:#5b9cf0; --k-store:#e0a63a; --k-security:#e2675c;
+  --mix:24%; --page:#121110; --card:#1b1a18;
+}
+:root{--bf-font-sans:"Inter","Segoe UI",system-ui,sans-serif;--bf-font-mono:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
+  --ease:cubic-bezier(.2,0,0,1);--ease-enter:cubic-bezier(.05,.7,.1,1)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--page);color:var(--bf-text);font:13.5px/1.45 var(--bf-font-sans);-webkit-font-smoothing:antialiased}
+.page{max-width:820px;margin:0 auto;padding:18px 16px 60px}
+h1{font-size:18px;margin:0 0 4px}.lead{color:var(--bf-text-2);margin:0 0 12px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px}
+.btn{font:500 12.5px var(--bf-font-sans);color:var(--bf-text);background:var(--bf-surface-2);border:1px solid var(--bf-border-strong);border-radius:8px;padding:6px 12px;cursor:pointer}
+.btn[aria-pressed="true"]{border-color:var(--bf-accent)}
+.card{background:var(--card);border:1px solid var(--bf-border);border-radius:14px;margin:0 auto 18px;overflow:hidden;transition:max-width 240ms var(--ease)}
+.card-h{display:flex;justify-content:space-between;gap:8px;align-items:center;padding:9px 14px;border-bottom:1px solid var(--bf-border);font-weight:600;font-size:13px}
+.card-h .meta{font:400 11.5px var(--bf-font-mono);color:var(--bf-text-3)}
+.frame{padding:12px}
+pre.src{margin:0;padding:10px 14px;border-top:1px solid var(--bf-border);font:11px/1.5 var(--bf-font-mono);color:var(--bf-text-2);white-space:pre-wrap;max-height:260px;overflow:auto;display:none}
+.show-src pre.src{display:block}
+/* ================= KIT: style layer ================= */
+.bf-dg{position:relative;font-family:var(--bf-font-sans);container-type:inline-size}
+.bf-node{--k:var(--k-io);position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
+  min-width:150px;padding:8px 14px;border-radius:8px;font-size:13.5px;font-weight:600;color:var(--bf-text);
+  background:color-mix(in srgb,var(--k) var(--mix),var(--bf-surface));border:1px solid color-mix(in srgb,var(--k) 55%,transparent);
+  transition:transform 120ms var(--ease),border-color 120ms var(--ease),opacity 180ms var(--ease),box-shadow 180ms var(--ease)}
+.bf-node small{display:block;font-size:11.5px;font-weight:400;color:color-mix(in srgb,var(--k) 45%,var(--bf-text-2));margin-top:1px}
+.bf-node code,.bf-mono{font-family:var(--bf-font-mono);font-size:.92em}
+.bf-node[data-kind="compute"]{--k:var(--k-compute)}.bf-node[data-kind="transform"]{--k:var(--k-transform)}
+.bf-node[data-kind="service"]{--k:var(--k-service)}.bf-node[data-kind="store"]{--k:var(--k-store)}
+.bf-node[data-kind="security"]{--k:var(--k-security)}.bf-node[data-kind="focus"]{--k:var(--bf-accent);box-shadow:0 0 12px color-mix(in srgb,var(--bf-accent) 30%,transparent)}
+.bf-node[data-shape="pill"]{border-radius:999px;padding:10px 22px}
+.bf-node[data-shape="circle"]{border-radius:50%;min-width:0;width:84px;height:84px;padding:6px}
+.bf-node[data-shape="cylinder"]{border-radius:50%/14px;padding:16px 14px 12px}
+.bf-node[data-shape="note"]{background:transparent;border-style:dashed;font-weight:400;font-size:12px;color:var(--bf-text-2);min-width:0}
+.bf-node[data-shape="chip"]{min-width:0;padding:2px 10px;border-radius:999px;font:500 11.5px var(--bf-font-mono)}
+.bf-node[data-detail]{cursor:pointer}.bf-node[data-detail]:hover{transform:translateY(-1px);border-color:var(--k)}
+/* ================= KIT: layout helpers (author picks any) ================= */
+.bf-col{display:flex;flex-direction:column;align-items:center;gap:var(--gap,24px)}
+.bf-col[data-dir="up"]{flex-direction:column-reverse}
+.bf-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--gap,40px)}
+.bf-lanes{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:var(--gap,32px);align-items:end;justify-items:center}
+.bf-group{position:relative;border:1px dashed var(--bf-border-strong);border-radius:12px;padding:30px 18px 16px;
+  background:color-mix(in srgb,var(--bf-text) 2.5%,transparent)}
+.bf-group::before{content:attr(data-label);position:absolute;left:12px;top:7px;font:600 11px var(--bf-font-sans);color:var(--bf-text-3);letter-spacing:.02em}
+/* wires overlay */
+svg.bf-wires{position:absolute;inset:0;pointer-events:none;overflow:visible;z-index:2}
+.bf-wire{fill:none;stroke:color-mix(in srgb,var(--bf-text-3) 85%,transparent);stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.bf-wire.skip{stroke-dasharray:4 4}
+.bf-wire.flow{stroke-dasharray:0 6;stroke-width:2}
+.bf-wire.hot{stroke:var(--bf-accent)}
+.bf-arrow{fill:none;stroke:color-mix(in srgb,var(--bf-text-3) 90%,transparent);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.bf-dot{fill:var(--bf-accent);filter:drop-shadow(0 0 4px var(--bf-accent))}
+.bf-chip{position:absolute;z-index:3;transform:translate(-50%,-50%);white-space:nowrap;padding:1px 8px;border-radius:999px;
+  font:500 11px var(--bf-font-mono);color:var(--bf-text-2);background:var(--card);border:1px solid var(--bf-border)}
+/* legend */
+.bf-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:14px;font-size:12px;color:var(--bf-text-2)}
+.bf-legend span{display:inline-flex;align-items:center;gap:6px}
+.bf-legend i{width:10px;height:10px;border-radius:3px;background:color-mix(in srgb,var(--k) 60%,var(--bf-surface));border:1px solid var(--k)}
+.bf-legend .skip{width:16px;height:0;border:0;border-top:1.5px dashed var(--bf-text-3);border-radius:0;background:none}
+/* matrix */
+.bf-matrix{--k:var(--k-compute);display:inline-grid;gap:3px;align-items:center;font:11px var(--bf-font-mono);color:var(--bf-text-2);position:relative;z-index:1}
+.bf-matrix .ttl{grid-column:1/-1;font:600 12px var(--bf-font-sans);color:var(--bf-text);margin-bottom:2px}
+.bf-matrix .rl{justify-self:end;padding-right:6px;font-family:var(--bf-font-sans);white-space:nowrap;transition:color 180ms var(--ease)}
+.bf-matrix .cl{text-align:center;font-size:10px;color:var(--bf-text-3)}
+.bf-matrix .c{width:var(--cell,16px);height:var(--cell,16px);border-radius:3px;border:1px dashed var(--bf-border);display:grid;place-items:center;font-size:9.5px;
+  transition:background 220ms var(--ease),border-color 220ms var(--ease),color 220ms var(--ease)}
+.bf-matrix .c.on{background:color-mix(in srgb,var(--k) 55%,var(--bf-surface));border:1px solid color-mix(in srgb,var(--k) 70%,transparent);color:var(--bf-text)}
+.bf-matrix .c.new{background:var(--bf-accent);border-color:var(--bf-accent);color:var(--bf-surface)}
+.bf-matrix .c.off{color:var(--bf-text-3)}
+.bf-matrix[data-kind="transform"]{--k:var(--k-transform)}
+.bf-step{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:12.5px;color:var(--bf-text-2)}
+.bf-step input{accent-color:var(--bf-accent);flex:1;max-width:260px}
+.bf-step output,.bf-calc b{font-family:var(--bf-font-mono);color:var(--bf-text)}
+.bf-calc{margin-top:8px;font-size:12.5px;color:var(--bf-text-2)}
+/* sequence */
+.bf-seq{position:relative;display:grid;grid-template-columns:repeat(var(--n),1fr);column-gap:12px;row-gap:0}
+.bf-seq>.bf-node{justify-self:center;margin-bottom:10px}
+.bf-seq .msg{position:relative;text-align:center;font-size:12px;color:var(--bf-text-2);padding:7px 0 14px;z-index:3}
+.bf-seq .msg b{display:inline-grid;place-items:center;width:16px;height:16px;border-radius:50%;margin-right:5px;font:600 10px var(--bf-font-sans);
+  background:var(--bf-surface-2);border:1px solid var(--bf-border-strong);color:var(--bf-text)}
+.bf-seq .msg.hl{color:var(--bf-accent)}
+.bf-seq .note{justify-self:center;margin:4px 0 6px;max-width:220px;font-size:11.5px;color:var(--bf-text-2);border:1px dashed var(--bf-border-strong);
+  border-radius:8px;padding:4px 10px;background:var(--card);position:relative;z-index:3;text-align:center}
+.bf-life{stroke:var(--bf-border-strong);stroke-dasharray:3 4}
+/* motion */
+@keyframes bf-pop{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+@keyframes bf-fade{from{opacity:0}to{opacity:1}}
+.bf-dg.enter .bf-node,.bf-dg.enter .bf-matrix,.bf-dg.enter .msg,.bf-dg.enter .note{animation:bf-pop 320ms var(--ease-enter) both;animation-delay:calc(var(--i,0) * 40ms)}
+.bf-dg.enter svg.bf-wires,.bf-dg.enter .bf-chip{animation:bf-fade 260ms var(--ease-enter) both;animation-delay:var(--wd,300ms)}
+.bf-dg.has-focus .bf-node:not(.sel):not(.nb){opacity:.35}
+.bf-dg.has-focus .bf-wire:not(.hot){opacity:.3}
+.bf-node.sel{border-color:var(--bf-accent);box-shadow:0 0 0 1px var(--bf-accent)}
+/* compact mode for narrow chat columns: same layout, smaller blocks (must come after the base rules) */
+@container (max-width: 560px){
+  .bf-node{min-width:0;padding:6px 8px;font-size:12px}
+  .bf-node small{font-size:10.5px}
+  .bf-lanes{--gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(150px,46%),1fr))}
+  .bf-group{padding:26px 8px 10px}
+  .bf-col{--gap:18px}
+  .bf-seq{column-gap:6px}
+  .bf-seq .msg{font-size:11px}
+  .bf-seq>.bf-node{padding:6px 10px}
+  .bf-matrix{--cell:12px}
+}
+@media (prefers-reduced-motion:reduce){.bf-dg.enter *{animation-duration:1ms!important;animation-delay:0ms!important}.bf-dot{display:none}}
+.detail{margin-top:12px;padding:8px 12px;border:1px solid var(--bf-border);border-radius:10px;background:var(--bf-surface-2);font-size:12.5px;color:var(--bf-text-2);min-height:36px;transition:opacity 160ms var(--ease)}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Mẫu kit: bố cục linh hoạt, style dùng lại</h1>
+  <p class="lead">Ba hình viết bằng markup khai báo: khối HTML do trình duyệt xếp, kit vẽ đường nối, chú giải, ma trận, sequence và chuyển động. Bấm "Xem markup" để thấy agent phải viết gì.</p>
+  <div class="bar">
+    <button class="btn" id="b-theme" type="button">Đổi sáng/tối</button>
+    <button class="btn" id="b-w760" type="button" aria-pressed="true">Khung 760 px</button>
+    <button class="btn" id="b-w400" type="button" aria-pressed="false">Khung 400 px</button>
+    <button class="btn" id="b-src" type="button" aria-pressed="false">Xem markup</button>
+    <button class="btn" id="b-replay" type="button">Phát lại</button>
+  </div>
+
+  <!-- ===== Figure 1: Transformer, vertical like the paper ===== -->
+  <section class="card fig"><div class="card-h">Transformer (cột dọc kiểu paper)<span class="meta"></span></div><div class="frame">
+<div class="bf-dg" data-legend='{"compute":"Attention","transform":"Feed-forward","store":"Embedding","io":"Vào/ra · Add & Norm","skip":"Residual"}'>
+ <div class="bf-lanes">
+  <div class="bf-col" data-dir="up">
+   <div class="bf-node" id="xi" data-to="xe">Inputs</div>
+   <div class="bf-node" data-kind="store" id="xe" data-to="ea">Input embedding<small>+ positional encoding</small></div>
+   <div class="bf-group" data-label="Encoder × 6"><div class="bf-col" data-dir="up">
+    <div class="bf-node" data-kind="compute" id="ea" data-to="en1" data-detail="Mỗi token nhìn mọi token khác trong câu nguồn: 8 head, d_k = 64.">Multi-head attention</div>
+    <div class="bf-node" id="en1" data-to="ef">Add &amp; Norm</div>
+    <div class="bf-node" data-kind="transform" id="ef" data-to="en2" data-detail="Hai lớp tuyến tính 512 → 2048 → 512, áp riêng cho từng vị trí.">Feed-forward<small>512 → 2048 → 512</small></div>
+    <div class="bf-node" id="en2" data-to="dx:K, V">Add &amp; Norm</div>
+   </div></div>
+  </div>
+  <div class="bf-col" data-dir="up">
+   <div class="bf-node" id="yi" data-to="ye">Outputs<small>dịch phải 1 vị trí</small></div>
+   <div class="bf-node" data-kind="store" id="ye" data-to="dm">Output embedding<small>+ positional encoding</small></div>
+   <div class="bf-group" data-label="Decoder × 6"><div class="bf-col" data-dir="up">
+    <div class="bf-node" data-kind="compute" id="dm" data-to="dn1" data-detail="Causal mask: token i chỉ thấy các token ≤ i.">Masked multi-head attention</div>
+    <div class="bf-node" id="dn1" data-to="dx">Add &amp; Norm</div>
+    <div class="bf-node" data-kind="compute" id="dx" data-to="dn2" data-detail="Q từ decoder; K, V từ đầu ra encoder.">Multi-head attention<small>Q: decoder · K, V: encoder</small></div>
+    <div class="bf-node" id="dn2" data-to="df">Add &amp; Norm</div>
+    <div class="bf-node" data-kind="transform" id="df" data-to="dn3">Feed-forward</div>
+    <div class="bf-node" id="dn3" data-to="lin">Add &amp; Norm</div>
+   </div></div>
+   <div class="bf-node" id="lin" data-to="sm">Linear</div>
+   <div class="bf-node" id="sm" data-to="po">Softmax</div>
+   <div class="bf-node" id="po">Output probabilities</div>
+  </div>
+ </div>
+ <i data-edge="xe>en1" data-style="skip"></i><i data-edge="en1>en2" data-style="skip"></i>
+ <i data-edge="ye>dn1" data-style="skip"></i><i data-edge="dn1>dn2" data-style="skip"></i><i data-edge="dn2>dn3" data-style="skip"></i>
+ <div class="detail" data-bf-detail>Bấm một khối có chi tiết (attention, feed-forward) để xem vai trò.</div>
+</div>
+  </div><pre class="src"></pre></section>
+
+  <!-- ===== Figure 2: KV cache, matrices with a decode-step slider ===== -->
+  <section class="card fig"><div class="card-h">KV cache qua từng bước decode<span class="meta"></span></div><div class="frame">
+<div class="bf-dg" data-legend='{"compute":"Key đã cache","transform":"Value đã cache","focus":"Hàng vừa thêm ở bước này"}'>
+ <div class="bf-row" style="--gap:56px">
+  <div class="bf-col" style="--gap:16px">
+   <div class="bf-matrix" id="kc" data-label="K cache" data-rows="Tôi,đang,học,môn,Toán,rất,vui,nha" data-cols="8" data-mode="grow" data-var="t"></div>
+   <div class="bf-matrix" id="vc" data-kind="transform" data-label="V cache" data-rows="Tôi,đang,học,môn,Toán,rất,vui,nha" data-cols="8" data-mode="grow" data-var="t"></div>
+  </div>
+  <div class="bf-col" style="--gap:22px">
+   <div class="bf-node" data-shape="pill" id="q" data-to="att">q của token mới<small>1 × 128 mỗi head</small></div>
+   <div class="bf-node" data-kind="compute" id="att" data-to="o">Attention<small>q · Kᵀ trên t hàng, rồi × V</small></div>
+   <div class="bf-node" id="o">Đầu ra token t<small>chỉ tính 1 hàng mới</small></div>
+  </div>
+ </div>
+ <i data-edge="kc>att" data-label="đọc t hàng"></i><i data-edge="vc>att"></i>
+ <label class="bf-step">Bước decode t <input type="range" min="1" max="8" value="3" data-bf-var="t"><output data-bf-show="t"></output></label>
+ <div class="bf-calc" data-bf-calc="Llama 3 8B, mỗi token: 2 × 32 layer × 8 KV head × 128 × 2 byte = <b>128 KB</b>. Với t = <b>{t}</b>: <b>{t*128} KB</b>. Context 8 192 token: <b>1 GB</b> cho một request."></div>
+</div>
+  </div><pre class="src"></pre></section>
+
+  <!-- ===== Figure 3: OAuth PKCE as a sequence diagram ===== -->
+  <section class="card fig"><div class="card-h">OAuth 2.0 + PKCE (sequence)<span class="meta"></span></div><div class="frame">
+<div class="bf-dg" data-legend="off">
+ <div class="bf-seq" data-actors="App mobile:service|Authorization server:security|API:service">
+  <i data-note="0">Tạo code_verifier ngẫu nhiên; challenge = SHA256(verifier)</i>
+  <i data-msg="0>1">/authorize + code_challenge</i>
+  <i data-note="1">User đăng nhập và đồng ý</i>
+  <i data-msg="1>0">redirect ?code=AUTH_CODE</i>
+  <i data-msg="0>1">/token + code + code_verifier</i>
+  <i data-note="1">SHA256(verifier) có khớp challenge không?</i>
+  <i data-msg="1>0" data-hl>access_token</i>
+  <i data-msg="0>2">GET /data · Bearer token</i>
+  <i data-msg="2>0">200 OK</i>
+ </div>
+</div>
+  </div><pre class="src"></pre></section>
+</div>
+
+<script>
+window.__errs = []; window.addEventListener('error', e => window.__errs.push(String(e.message)));
+/* ===================== KIT (prototype) ===================== */
+(() => {
+const NS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; };
+const vars = {};
+const KIND_LABEL = { io: 'Vào/ra', compute: 'Tính toán', transform: 'Biến đổi', service: 'Dịch vụ', store: 'Lưu trữ', security: 'Bảo mật', focus: 'Trọng tâm' };
+
+// ---- geometry (pure) ----
+function rounded(pts, r) {
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [px, py] = pts[i - 1], [cx, cy] = pts[i], [nx, ny] = pts[i + 1];
+    const l1 = Math.hypot(cx - px, cy - py), l2 = Math.hypot(nx - cx, ny - cy), rr = Math.min(r, l1 / 2, l2 / 2);
+    if (!l1 || !l2) continue;
+    d += ` L${cx - (cx - px) / l1 * rr},${cy - (cy - py) / l1 * rr} Q${cx},${cy} ${cx + (nx - cx) / l2 * rr},${cy + (ny - cy) / l2 * rr}`;
+  }
+  const e = pts[pts.length - 1]; return d + ` L${e[0]},${e[1]}`;
+}
+function route(A, B, gap = 3) {
+  const dx = B.cx - A.cx, dy = B.cy - A.cy;
+  const vertical = Math.abs(dy) > Math.abs(dx) * 0.6 && Math.abs(dy) > (A.h + B.h) / 2;
+  if (vertical) {
+    const s = [A.cx, dy < 0 ? A.top : A.bottom], e = [B.cx, dy < 0 ? B.bottom + gap : B.top - gap];
+    if (Math.abs(s[0] - e[0]) < 3) return [s, [s[0], e[1]]];
+    const my = (s[1] + e[1]) / 2; return [s, [s[0], my], [e[0], my], e];
+  }
+  const s = [dx > 0 ? A.right : A.left, A.cy], e = [dx > 0 ? B.left - gap : B.right + gap, B.cy];
+  if (Math.abs(s[1] - e[1]) < 3) return [s, [e[0], s[1]]];
+  const mx = (s[0] + e[0]) / 2; return [s, [mx, s[1]], [mx, e[1]], e];
+}
+// obstacle-aware: try every port pair, keep the shortest route with fewest bends that crosses no other box
+const segHitsBox = (p, q, b) => { const x1 = Math.min(p[0], q[0]), x2 = Math.max(p[0], q[0]), y1 = Math.min(p[1], q[1]), y2 = Math.max(p[1], q[1]);
+  return x2 > b.left + 2 && x1 < b.right - 2 && y2 > b.top + 2 && y1 < b.bottom - 2; };
+function smartRoute(A, B, boxes, gap = 3) {
+  const P = (b) => ({ right: [b.right, b.cy, 1, 0], left: [b.left, b.cy, -1, 0], top: [b.cx, b.top, 0, -1], bottom: [b.cx, b.bottom, 0, 1] });
+  const pa = P(A), pb = P(B), others = boxes.filter(b => b !== A && b !== B && !(b.left === A.left && b.top === A.top) && !(b.left === B.left && b.top === B.top));
+  let best = null;
+  for (const [ka, a] of Object.entries(pa)) for (const [kb, b] of Object.entries(pb)) {
+    const ha = a[2] !== 0, hb = b[2] !== 0; let pts;
+    if (ha && hb) { const mx = (a[0] + b[0]) / 2; pts = Math.abs(a[1] - b[1]) < 2 ? [a, b] : [a, [mx, a[1]], [mx, b[1]], b]; }
+    else if (!ha && !hb) { const my = (a[1] + b[1]) / 2; pts = Math.abs(a[0] - b[0]) < 2 ? [a, b] : [a, [a[0], my], [b[0], my], b]; }
+    else if (ha) pts = [a, [b[0], a[1]], b]; else pts = [a, [a[0], b[1]], b];
+    if (ka === kb) { // U-route around everything in between (same-side ports)
+      const span = others.concat([A, B]);
+      if (ka === 'top') { const y = Math.min(...span.filter(o => o.right > Math.min(a[0], b[0]) && o.left < Math.max(a[0], b[0])).map(o => o.top)) - 14; pts = [a, [a[0], y], [b[0], y], b]; }
+      if (ka === 'bottom') { const y = Math.max(...span.filter(o => o.right > Math.min(a[0], b[0]) && o.left < Math.max(a[0], b[0])).map(o => o.bottom)) + 14; pts = [a, [a[0], y], [b[0], y], b]; }
+      if (ka === 'right') { const x = Math.max(...span.filter(o => o.bottom > Math.min(a[1], b[1]) && o.top < Math.max(a[1], b[1])).map(o => o.right)) + 14; pts = [a, [x, a[1]], [x, b[1]], b]; }
+      if (ka === 'left') { const x = Math.min(...span.filter(o => o.bottom > Math.min(a[1], b[1]) && o.top < Math.max(a[1], b[1])).map(o => o.left)) - 14; pts = [a, [x, a[1]], [x, b[1]], b]; }
+    }
+    pts = pts.map(p => [p[0], p[1]]);
+    // must leave A outward and enter B inward
+    const f = pts[1], l = pts[pts.length - 2];
+    if ((f[0] - a[0]) * a[2] + (f[1] - a[1]) * a[3] <= 0) continue;
+    if ((b[0] - l[0]) * -b[2] + (b[1] - l[1]) * -b[3] <= 0) continue;
+    let len = 0, hits = 0;
+    for (let i = 0; i < pts.length - 1; i++) { len += Math.abs(pts[i + 1][0] - pts[i][0]) + Math.abs(pts[i + 1][1] - pts[i][1]); hits += others.filter(o => segHitsBox(pts[i], pts[i + 1], o)).length; }
+    const score = len + (pts.length - 2) * 40 + hits * 5000;
+    if (!best || score < best.score) best = { score, pts, end: b, hits };
+  }
+  if (!best) return route(A, B, gap);
+  if (best.hits) { (window.__kitWarnings ||= []).push('edge crosses a block; rearrange the layout'); console.warn('[bf-kit] an edge has to cross another block; consider a different layout'); }
+  const pts = best.pts, e = best.end; pts[pts.length - 1] = [e[0] - e[2] * gap, e[1] - e[3] * gap];
+  return pts;
+}
+function skipRoute(A, B, boxes) {
+  const y1 = Math.min(A.cy, B.cy), y2 = Math.max(A.cy, B.cy);
+  const right = Math.max(A.right, B.right, ...boxes.filter(b => b.bottom > y1 && b.top < y2 && b.right > A.left && b.left < A.right).map(b => b.right));
+  const x = right + 14;
+  return [[A.right, A.cy], [x, A.cy], [x, B.cy], [B.right + 3, B.cy]];
+}
+const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+function placeChip(pts, w, h, boxes) {
+  let best = 0, bl = -1;
+  for (let i = 0; i < pts.length - 1; i++) { const l = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]); if (l > bl) { bl = l; best = i; } }
+  const [a, b] = [pts[best], pts[best + 1]], horiz = Math.abs(a[1] - b[1]) < 1;
+  const cand = [];
+  for (const t of [0.5, 0.35, 0.65]) cand.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  if (horiz) cand.push([(a[0] + b[0]) / 2, a[1] - h / 2 - 6]); else cand.push([a[0] + w / 2 + 8, (a[1] + b[1]) / 2]);
+  for (const c of cand) { const r = { left: c[0] - w / 2 - 2, right: c[0] + w / 2 + 2, top: c[1] - h / 2 - 2, bottom: c[1] + h / 2 + 2 }; if (!boxes.some(bx => overlaps(r, bx))) return c; }
+  return cand[cand.length - 1];
+}
+
+// ---- builders ----
+function buildMatrix(m) {
+  const rows = m.dataset.rows.split(','), cols = +m.dataset.cols || rows.length;
+  m.style.gridTemplateColumns = `auto repeat(${cols}, var(--cell,16px))`;
+  m.innerHTML = `<div class="ttl">${m.dataset.label || ''}</div>` + rows.map((r, i) => `<div class="rl">${r}</div>` + Array.from({ length: cols }, (_, j) => `<div class="c" data-i="${i}" data-j="${j}"></div>`).join('')).join('');
+}
+function paintMatrix(m) {
+  const mode = m.dataset.mode, t = vars[m.dataset.var] ?? 0;
+  m.querySelectorAll('.c').forEach(c => {
+    const i = +c.dataset.i, j = +c.dataset.j; c.className = 'c'; c.textContent = '';
+    if (mode === 'grow') { if (i < t - 1) c.classList.add('on'); else if (i === t - 1) c.classList.add('new'); }
+    else if (mode === 'causal') { if (j <= i) { c.classList.add('on'); c.textContent = '0'; } else { c.classList.add('off'); c.textContent = '−∞'; } }
+  });
+  m.querySelectorAll('.rl').forEach((r, i) => { r.style.color = mode === 'grow' && i >= t ? 'var(--bf-text-3)' : ''; });
+}
+function buildSeq(seq) {
+  const actors = seq.dataset.actors.split('|').map(a => a.split(':'));
+  seq.style.setProperty('--n', actors.length);
+  const items = [...seq.children];
+  seq.innerHTML = actors.map(([name, kind], k) => `<div class="bf-node" data-shape="pill" data-kind="${kind || 'io'}" data-actor="${k}" style="grid-column:${k + 1}">${name}</div>`).join('');
+  let n = 0;
+  for (const it of items) {
+    if (it.dataset.msg) {
+      const [f, t] = it.dataset.msg.split('>').map(Number); n++;
+      const d = document.createElement('div'); d.className = 'msg' + (it.hasAttribute('data-hl') ? ' hl' : '');
+      d.dataset.mf = f; d.dataset.mt = t; d.style.gridColumn = `${Math.min(f, t) + 1} / ${Math.max(f, t) + 2}`;
+      d.innerHTML = `<b>${n}</b>${it.innerHTML}`; seq.appendChild(d);
+    } else if (it.dataset.note) {
+      const d = document.createElement('div'); d.className = 'note'; d.style.gridColumn = `${+it.dataset.note + 1}`; d.innerHTML = it.innerHTML; seq.appendChild(d);
+    }
+  }
+}
+function calcText(tpl) { // CSP-safe: supports {v}, {v*n}, {v*n/n}
+  return tpl.replace(/\{(\w+)(?:\*([\d.]+))?(?:\/([\d.]+))?\}/g, (_, v, mul, div) => {
+    let x = vars[v] ?? 0; if (mul) x *= +mul; if (div) x /= +div;
+    return Number.isInteger(x) ? x.toLocaleString('vi-VN') : x.toFixed(1).replace('.', ',');
+  });
+}
+
+function wire(dg) {
+  dg.querySelector(':scope > svg.bf-wires')?.remove(); dg.querySelectorAll(':scope > .bf-chip').forEach(c => c.remove());
+  const base = dg.getBoundingClientRect();
+  const W = dg.scrollWidth, H = dg.scrollHeight;
+  const svg = svgEl('svg', { class: 'bf-wires', width: W, height: H, viewBox: `0 0 ${W} ${H}` });
+  dg.prepend(svg);
+  const defs = svgEl('defs', {}, svg); const mk = svgEl('marker', { id: 'chev-' + dg.dataset.k, viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 8, markerHeight: 8, orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' }, defs);
+  svgEl('path', { class: 'bf-arrow', d: 'M2,1.5 L8,5 L2,8.5' }, mk);
+  const box = (el) => { const r = el.getBoundingClientRect(); const b = { left: r.left - base.left, top: r.top - base.top, right: r.right - base.left, bottom: r.bottom - base.top }; b.w = b.right - b.left; b.h = b.bottom - b.top; b.cx = b.left + b.w / 2; b.cy = b.top + b.h / 2; return b; };
+  const nodes = [...dg.querySelectorAll('.bf-node[id], .bf-matrix[id]')];
+  const boxes = nodes.map(box);
+  const byId = id => { if (!id) return null; const el = dg.querySelector('#' + CSS.escape(id)); return el && box(el); };
+  const edges = [];
+  // data-to="id" | "id:label" ; several targets separated by ";"
+  dg.querySelectorAll('.bf-node[id][data-to], .bf-matrix[id][data-to]').forEach(el => el.dataset.to.split(';').forEach(spec => {
+    const i = spec.indexOf(':'); const to = (i < 0 ? spec : spec.slice(0, i)).trim(); const label = i < 0 ? '' : spec.slice(i + 1).trim();
+    if (to) edges.push({ from: el.id, to, label });
+  }));
+  dg.querySelectorAll('i[data-edge]').forEach(el => { const [from, to] = el.dataset.edge.split('>'); edges.push({ from, to, label: el.dataset.label, style: el.dataset.style }); });
+  const drawn = [];
+  for (const e of edges) {
+    const A = byId(e.from), B = byId(e.to); if (!A || !B) continue;
+    const pts = e.style === 'skip' ? skipRoute(A, B, boxes) : smartRoute(boxes.find(b => b.left === A.left && b.top === A.top) || A, boxes.find(b => b.left === B.left && b.top === B.top) || B, boxes);
+    const p = svgEl('path', { class: 'bf-wire' + (e.style ? ' ' + e.style : ''), d: rounded(pts, 10), 'marker-end': `url(#chev-${dg.dataset.k})`, 'data-from': e.from, 'data-to': e.to }, svg);
+    drawn.push(p);
+    if (e.label) {
+      const c = document.createElement('span'); c.className = 'bf-chip'; c.textContent = e.label; dg.appendChild(c);
+      const w = c.offsetWidth, h = c.offsetHeight, at = placeChip(pts, w, h, boxes);
+      c.style.left = at[0] + 'px'; c.style.top = at[1] + 'px';
+    }
+  }
+  // sequence lifelines + message arrows
+  dg.querySelectorAll('.bf-seq').forEach(seq => {
+    const actors = [...seq.querySelectorAll('[data-actor]')].map(box);
+    const sb = box(seq);
+    actors.forEach(a => svgEl('line', { class: 'bf-life', x1: a.cx, y1: a.bottom, x2: a.cx, y2: sb.bottom }, svg));
+    seq.querySelectorAll('.msg').forEach(m => {
+      const mb = box(m), f = actors[+m.dataset.mf], t = actors[+m.dataset.mt], y = mb.bottom - 6;
+      const dir = Math.sign(t.cx - f.cx);
+      svgEl('path', { class: 'bf-wire' + (m.classList.contains('hl') ? ' hot' : ''), d: `M${f.cx + dir * 3},${y} L${t.cx - dir * 4},${y}`, 'marker-end': `url(#chev-${dg.dataset.k})` }, svg);
+    });
+  });
+  return { edges: drawn.length, nodes: nodes.length };
+}
+
+function legend(dg) {
+  dg.querySelector(':scope > .bf-legend')?.remove();
+  if (dg.dataset.legend === 'off') return;
+  let names = {}; try { names = JSON.parse(dg.dataset.legend || '{}'); } catch {}
+  const kinds = new Set([...dg.querySelectorAll('[data-kind]')].map(e => e.dataset.kind));
+  if (dg.querySelector('.bf-node:not([data-kind])')) kinds.add('io');
+  if (dg.querySelector('i[data-style="skip"]')) kinds.add('skip');
+  if (dg.querySelector('.bf-matrix .c.new')) kinds.add('focus');
+  if (!dg.querySelector('.bf-node:not([data-kind]):not([data-actor])') && !dg.querySelector('[data-kind="io"]')) kinds.delete('io');
+  const order = ['compute', 'transform', 'store', 'service', 'security', 'io', 'focus', 'skip'];
+  const lg = document.createElement('div'); lg.className = 'bf-legend';
+  lg.innerHTML = order.filter(k => kinds.has(k) && (names[k] || KIND_LABEL[k] || k === 'skip')).map(k => k === 'skip'
+    ? `<span><i class="skip"></i>${names.skip || 'Residual'}</span>`
+    : `<span><i style="--k:${k === 'focus' ? 'var(--bf-accent)' : `var(--k-${k})`}"></i>${names[k] || KIND_LABEL[k]}</span>`).join('');
+  dg.appendChild(lg);
+}
+
+function focusable(dg) {
+  const detail = dg.querySelector('[data-bf-detail]'); if (!detail) return;
+  const initial = detail.innerHTML;
+  dg.querySelectorAll('.bf-node[data-detail]').forEach(n => {
+    n.tabIndex = 0;
+    const act = () => {
+      const was = n.classList.contains('sel');
+      dg.classList.remove('has-focus'); dg.querySelectorAll('.sel,.nb,.hot').forEach(x => x.classList.remove('sel', 'nb', 'hot'));
+      detail.style.opacity = 0;
+      setTimeout(() => { detail.innerHTML = was ? initial : `<b>${n.firstChild.textContent.trim()}</b> · ${n.dataset.detail}`; detail.style.opacity = 1; }, 160);
+      if (was) return;
+      dg.classList.add('has-focus'); n.classList.add('sel');
+      dg.querySelectorAll('.bf-wire').forEach(w => { if (w.dataset.from === n.id || w.dataset.to === n.id) { w.classList.add('hot'); const o = w.dataset.from === n.id ? w.dataset.to : w.dataset.from; dg.querySelector('#' + CSS.escape(o))?.classList.add('nb'); } });
+    };
+    n.addEventListener('click', act); n.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
+  });
+}
+
+// entrance plays once; later re-wires (resize) must not fade again
+function settle(dg) { clearTimeout(dg._settle); dg._settle = setTimeout(() => dg.classList.remove('enter'), (parseInt(dg.style.getPropertyValue('--wd')) || 300) + 400); }
+function render(dg, k) {
+  dg.dataset.k = k;
+  const items = [...dg.querySelectorAll('.bf-node, .bf-matrix, .msg, .note')];
+  items.forEach((el, i) => el.style.setProperty('--i', i));
+  dg.style.setProperty('--wd', Math.min(700, items.length * 40 + 120) + 'ms');
+  legend(dg);
+  return wire(dg);
+}
+
+window.bfKit = {
+  init(root = document) {
+    root.querySelectorAll('.bf-seq').forEach(buildSeq);
+    root.querySelectorAll('.bf-matrix').forEach(buildMatrix);
+    root.querySelectorAll('[data-bf-var]').forEach(inp => { vars[inp.dataset.bfVar] = +inp.value; });
+    const refresh = () => {
+      root.querySelectorAll('.bf-matrix').forEach(paintMatrix);
+      root.querySelectorAll('[data-bf-show]').forEach(o => { o.textContent = vars[o.dataset.bfShow]; });
+      root.querySelectorAll('[data-bf-calc]').forEach(c => { c.innerHTML = calcText(c.dataset.bfCalc); });
+    };
+    root.querySelectorAll('[data-bf-var]').forEach(inp => inp.addEventListener('input', () => { vars[inp.dataset.bfVar] = +inp.value; refresh(); }));
+    refresh();
+    const dgs = [...root.querySelectorAll('.bf-dg')];
+    const stats = dgs.map((dg, k) => { focusable(dg); dg.classList.add('enter'); const s = render(dg, k); settle(dg); return s; });
+    const ro = new ResizeObserver(() => dgs.forEach((dg, k) => wire(dg)));
+    dgs.forEach(dg => ro.observe(dg));
+    return stats;
+  },
+  replay(root = document) { root.querySelectorAll('.bf-dg').forEach(dg => { dg.classList.remove('enter'); void dg.offsetWidth; dg.classList.add('enter'); settle(dg); }); },
+};
+})();
+
+/* ===================== page harness (not part of the kit) ===================== */
+const figs = [...document.querySelectorAll('.fig')];
+figs.forEach(f => {
+  const dg = f.querySelector('.bf-dg'); const src = dg.outerHTML.trim();
+  f.querySelector('pre.src').textContent = src;
+  f.querySelector('.meta').textContent = `markup ${src.length.toLocaleString('vi-VN')} ký tự`;
+  f.dataset.srcLen = src.length;
+});
+window.kitStats = bfKit.init();
+const setW = (w) => { figs.forEach(f => f.style.maxWidth = w ? w + 'px' : ''); document.getElementById('b-w760').setAttribute('aria-pressed', String(w === 760)); document.getElementById('b-w400').setAttribute('aria-pressed', String(w === 400)); };
+setW(760);
+document.getElementById('b-w760').onclick = () => setW(760);
+document.getElementById('b-w400').onclick = () => setW(400);
+document.getElementById('b-theme').onclick = () => { const r = document.documentElement; r.dataset.theme = r.dataset.theme === 'dark' ? 'light' : 'dark'; };
+document.getElementById('b-src').onclick = (e) => { const on = document.body.classList.toggle('show-src'); e.target.setAttribute('aria-pressed', String(on)); };
+document.getElementById('b-replay').onclick = () => bfKit.replay();
+</script>
+</body>
+</html>
