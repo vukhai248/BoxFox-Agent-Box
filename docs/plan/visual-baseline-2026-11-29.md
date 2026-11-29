@@ -124,3 +124,27 @@ Ghi nhận ban đầu:
 4. **Không CLI nào sửa hình cũ** khi được hỏi tiếp, và nhiều câu trả lời vẫn nhắc "trên/dưới". Cần đưa hai điểm này vào
    guide (P5-b).
 5. **Quy tắc "khi nào vẽ" cần đổi** như P5 (mục 3.5 của plan): Haiku vẽ bài giá GPU nhưng không vẽ causal mask.
+
+## Sau P5 (bỏ khuôn viên thuốc, agent tự chọn hình và bố cục)
+Thay đổi: `_DIAGRAM_RECIPE` không còn quy định hình khối (bỏ viên thuốc, bỏ trần 7 khối, bỏ khung 720 cố định), mà dạy
+chọn bố cục theo nội dung (chồng tầng, sequence, ma trận, flow, topology, so sánh cột, timeline) và mức chi tiết theo câu
+hỏi. Ví dụ MCP 9 KB bị bỏ, thay bằng 3 ví dụ ngắn khác kiểu (chồng tầng TCP/IP, sequence DNS, ma trận causal mask).
+Topic `diagram`: khoảng 13,9 KB → dưới 7 KB.
+
+**Lỗi phát hiện khi test và đã sửa:** gợi ý P8-a ("only when prose is hard") làm Haiku thôi vẽ ở 4/5 câu kiến trúc và
+quay lại vẽ **ASCII** (Transformer, OAuth). Đã đổi gợi ý sang dạng kích hoạt ("Giải thích luồng, kiến trúc…? Vẽ bằng
+show_visual") và cấm sơ đồ ASCII/mermaid trong chat. Sau khi sửa: 0 ASCII, Haiku vẽ lại cả 5 câu.
+
+| Câu | Haiku | Hydrogen | Codex |
+|---|---|---|---|
+| Transformer (chung) | `V T1356` · chồng tầng dọc, N lần | `T565 V T1030 V T1203` · thẻ bước bấm được | `T280 V T990` · các dòng bước |
+| Transformer đầy đủ | `T347 V V T2206` · hai cột encoder/decoder như bài báo | `T967 V T1734 V T1987` · có shape tensor, residual | `T329 V T1488` |
+| KV cache | `V T919 V T626` · thẻ bước, có v2 | `T747 V T1774` · hai pha prefill/decode, cache lớn dần | `T285 V T1395` · bảng 2 hàng |
+| OAuth PKCE | `V T3068` · sequence 4 lifeline | `T526 V T2424` | `T356 V T1945` |
+| Chat 1 triệu user | `T1121 V T3193 V T1223 V T2623` | `T1215 V T5091 V T1531` | – |
+
+- **Không còn hình viên thuốc** ở cả 3 CLI. Bố cục đổi theo chủ đề: chồng tầng cho Transformer, sequence cho OAuth, hai
+  pha cho KV cache.
+- **Xen kẽ:** Haiku 3/5, Hydrogen 3/5 câu có nhiều hình đặt giữa các đoạn. Haiku vẫn mở đầu bằng hình ở 3/5 câu.
+- **Cần theo dõi:** khối có **viền trái màu** (giống ví dụ chồng tầng) xuất hiện ở cả 3 CLI. Có thể đang thành khuôn mới.
+  Nếu lặp lại, đổi ví dụ chồng tầng sang kiểu khác.

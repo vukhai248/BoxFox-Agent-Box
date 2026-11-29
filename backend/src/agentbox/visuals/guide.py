@@ -147,141 +147,112 @@ document.getElementById('ask-btn').addEventListener('click', () => bf.ask('Với
 update();
 </script>"""
 
-EXAMPLE_ARCH_TABS = """<style>
-.bt-bar{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:4px;border-radius:999px;background:var(--bf-surface-2);border:1px solid var(--bf-border);margin-bottom:12px}
-.bt{border:1px solid transparent;border-radius:999px;background:transparent;color:var(--bf-text-2);font-family:var(--bf-font-sans);font-size:13px;font-weight:500;padding:8px 10px;cursor:pointer}
-.bt[aria-selected="true"]{border-color:var(--bf-accent);background:var(--bf-surface);color:var(--bf-text)}
-.bw svg{min-width:640px;width:100%;height:auto;display:block}
-.bv{display:none}
-.bv.on{display:inline}
-.bg{fill:none;stroke:var(--bf-border);stroke-width:1.25;stroke-dasharray:5 4}
-.bgl{font-family:var(--bf-font-mono);font-size:11px;font-style:italic;fill:var(--bf-text-3)}
-.bn{fill:var(--bf-surface-2);stroke:var(--bf-border-strong);stroke-width:1.25}
-.bnf{fill:color-mix(in srgb,var(--bf-accent) 28%,var(--bf-surface));stroke:var(--bf-accent);stroke-width:1.25}
-.bnt{font-family:var(--bf-font-sans);font-size:15px;font-weight:600;fill:var(--bf-text);text-anchor:middle}
-.bns{font-family:var(--bf-font-mono);font-size:12px;fill:var(--bf-text-2);text-anchor:middle}
-.be{fill:none;stroke:var(--bf-text-3);stroke-width:1.4;stroke-dasharray:2 4;marker-end:url(#arr)}
-.bp{fill:var(--bf-surface);stroke:var(--bf-border);stroke-width:1}
-.bel{font-family:var(--bf-font-mono);font-size:11.5px;fill:var(--bf-text-2);text-anchor:middle;dominant-baseline:central}
-.bf-flow-dot{fill:var(--bf-accent)}
-@media (prefers-reduced-motion:reduce){.bf-flow-dot{display:none}}
+EXAMPLE_STACK = """<style>
+.sk,.sd,.sc{display:flex}
+.sk{gap:12px;font-family:var(--bf-font-sans)}
+.sd{flex-direction:column;align-items:center;gap:4px;font-size:11px;color:var(--bf-text-3)}
+.sc{flex-direction:column-reverse;gap:8px;flex:1}
+.sc div{padding:8px 12px;border-radius:6px;background:var(--bf-surface-2);border:1px solid var(--bf-border);border-left:4px solid var(--k)}
+.sc b{display:block;font-size:13px;font-weight:600;color:var(--bf-text)}
+.sc p{margin:2px 0 0;font-size:12px;color:var(--bf-text-2)}
 </style>
 <div class="bf-card">
-  <div class="bt-bar" role="tablist" aria-label="Mô hình triển khai MCP server">
-    <button class="bt" type="button" role="tab" aria-selected="true">Local (stdio)</button>
-    <button class="bt" type="button" role="tab" aria-selected="false">1 máy chủ (Docker)</button>
-    <button class="bt" type="button" role="tab" aria-selected="false">2 máy chủ (VPC)</button>
-  </div>
-  <div class="bw" style="overflow-x:auto">
-    <svg viewBox="0 0 720 440" role="img" aria-label="So sánh 3 mô hình triển khai MCP server">
-      <defs>
-        <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-          <path d="M1,1.5 L9,5 L1,8.5 Z" fill="var(--bf-text-3)"/>
-        </marker>
-      </defs>
-      <g class="bv on">
-        <rect class="bg" x="20" y="16" width="680" height="404" rx="14"/>
-        <text class="bgl" x="36" y="36">Local Machine · 127.0.0.1</text>
-        <path id="e0-1" class="be" d="M260 116 L452 116"/>
-        <path id="e0-2" class="be" d="M554 152 L554 288"/>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e0-1"/></animateMotion></circle>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e0-2"/></animateMotion></circle>
-        <rect class="bp" x="304" y="106" width="104" height="20" rx="10"/><text class="bel" x="356" y="116">stdio · pipe</text>
-        <rect class="bp" x="506" y="210" width="96" height="20" rx="10"/><text class="bel" x="554" y="220">TCP :5432</text>
-        <rect class="bn" x="64" y="80" width="196" height="72" rx="36"/><text class="bnt" x="162" y="110">Agent</text><text class="bns" x="162" y="130">CLI / Host process</text>
-        <rect class="bnf" x="456" y="80" width="196" height="72" rx="36"/><text class="bnt" x="554" y="110">MCP server</text><text class="bns" x="554" y="130">Local subprocess</text>
-        <rect class="bn" x="456" y="292" width="196" height="72" rx="36"/><text class="bnt" x="554" y="322">Database</text><text class="bns" x="554" y="342">Local :5432</text>
-      </g>
-      <g class="bv">
-        <rect class="bg" x="20" y="144" width="680" height="276" rx="14"/>
-        <text class="bgl" x="36" y="164">1 Server · Docker</text>
-        <rect class="bg" x="444" y="176" width="240" height="230" rx="14"/>
-        <text class="bgl" x="460" y="196">Docker Internal Network</text>
-        <path id="e1-1" class="be" d="M198 84 L198 206"/>
-        <path id="e1-2" class="be" d="M292 244 L464 244"/>
-        <path id="e1-3" class="be" d="M566 278 L566 318"/>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e1-1"/></animateMotion></circle>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e1-2"/></animateMotion></circle>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.9s"><mpath href="#e1-3"/></animateMotion></circle>
-        <rect class="bp" x="148" y="104" width="100" height="20" rx="10"/><text class="bel" x="198" y="114">HTTPS :443</text>
-        <rect class="bp" x="328" y="234" width="100" height="20" rx="10"/><text class="bel" x="378" y="244">HTTP :8000</text>
-        <rect class="bp" x="518" y="288" width="96" height="20" rx="10"/><text class="bel" x="566" y="298">TCP :5432</text>
-        <rect class="bn" x="104" y="16" width="188" height="68" rx="34"/><text class="bnt" x="198" y="44">Agent</text><text class="bns" x="198" y="64">Client · Internet</text>
-        <rect class="bn" x="104" y="210" width="188" height="68" rx="34"/><text class="bnt" x="198" y="238">Reverse proxy</text><text class="bns" x="198" y="258">TLS :443</text>
-        <rect class="bnf" x="468" y="210" width="196" height="68" rx="34"/><text class="bnt" x="566" y="238">MCP server</text><text class="bns" x="566" y="258">Container :8000</text>
-        <rect class="bn" x="468" y="322" width="196" height="68" rx="34"/><text class="bnt" x="566" y="350">Database</text><text class="bns" x="566" y="370">Container :5432</text>
-      </g>
-      <g class="bv">
-        <rect class="bg" x="20" y="144" width="680" height="276" rx="14"/>
-        <text class="bgl" x="36" y="164">VPC · Isolated</text>
-        <rect class="bg" x="36" y="176" width="272" height="118" rx="14"/>
-        <text class="bgl" x="52" y="196">Public Subnet</text>
-        <rect class="bg" x="460" y="176" width="228" height="230" rx="14"/>
-        <text class="bgl" x="476" y="196">Private Subnet · SG-MCP</text>
-        <path id="e2-1" class="be" d="M198 84 L198 206"/>
-        <path id="e2-2" class="be" d="M292 244 L472 244"/>
-        <path id="e2-3" class="be" d="M574 278 L574 318"/>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0s"><mpath href="#e2-1"/></animateMotion></circle>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.45s"><mpath href="#e2-2"/></animateMotion></circle>
-        <circle class="bf-flow-dot" r="3.2"><animateMotion dur="1.8s" repeatCount="indefinite" begin="0.9s"><mpath href="#e2-3"/></animateMotion></circle>
-        <rect class="bp" x="148" y="104" width="100" height="20" rx="10"/><text class="bel" x="198" y="114">HTTPS :443</text>
-        <rect class="bp" x="312" y="234" width="140" height="20" rx="10"/><text class="bel" x="382" y="244">HTTP :8000 + Token</text>
-        <rect class="bp" x="526" y="288" width="96" height="20" rx="10"/><text class="bel" x="574" y="298">TCP :5432</text>
-        <rect class="bn" x="104" y="16" width="188" height="68" rx="34"/><text class="bnt" x="198" y="44">Agent</text><text class="bns" x="198" y="64">Client · Internet</text>
-        <rect class="bn" x="104" y="210" width="188" height="68" rx="34"/><text class="bnt" x="198" y="238">Reverse proxy</text><text class="bns" x="198" y="258">DMZ · TLS :443</text>
-        <rect class="bnf" x="476" y="210" width="196" height="68" rx="34"/><text class="bnt" x="574" y="238">MCP server</text><text class="bns" x="574" y="258">Host 2 · :8000</text>
-        <rect class="bn" x="476" y="322" width="196" height="68" rx="34"/><text class="bnt" x="574" y="350">Database</text><text class="bns" x="574" y="370">Private :5432</text>
-      </g>
-    </svg>
-  </div>
+<div class="sk">
+<div class="sd" aria-label="Chiều dữ liệu từ dưới lên">
+  <svg width="16" height="190" viewBox="0 0 16 190" aria-hidden="true"><path d="M8 182V10M3 17l5-9 5 9" fill="none" stroke="var(--bf-accent)" stroke-width="1.6"/></svg>
+  <span>Lên</span>
 </div>
-<script>
-const tabs = [...document.querySelectorAll('.bt')];
-const views = [...document.querySelectorAll('.bv')];
-function show(idx, save) {
-  const n = Math.max(0, Math.min(views.length - 1, Number(idx) || 0));
-  tabs.forEach((b, i) => b.setAttribute('aria-selected', String(i === n)));
-  views.forEach((g, i) => g.classList.toggle('on', i === n));
-  if (save) bf.state.set({ tab: n });
-}
-tabs.forEach((b, i) => b.addEventListener('click', () => show(i, true)));
-show((bf.state.get() || {}).tab, false);
-</script>"""
+<div class="sc">
+  <div style="--k:var(--bf-k-io)"><b>1. Liên kết</b><p>Ethernet, Wi-Fi, địa chỉ MAC</p></div>
+  <div style="--k:var(--bf-k-transform)"><b>2. Mạng</b><p>Gói tin IP, định tuyến giữa các mạng</p></div>
+  <div style="--k:var(--bf-k-compute)"><b>3. Giao vận</b><p>TCP/UDP, cổng dịch vụ, độ tin cậy</p></div>
+  <div style="--k:var(--bf-k-service)"><b>4. Ứng dụng</b><p>HTTP, DNS, TLS — dữ liệu người dùng</p></div>
+</div>
+</div>
+</div>"""
+
+EXAMPLE_SEQUENCE = """<style>
+.q{width:100%;display:block}
+.q rect,.q .v{stroke:var(--bf-border-strong);stroke-width:1.2}
+.q rect{fill:var(--bf-surface-2)}
+.q>path{fill:none;stroke:var(--bf-text-2);stroke-width:1.4;marker-end:url(#m)}
+.q .v{stroke-dasharray:4;marker-end:none}
+.q .r{stroke-dasharray:5 3;stroke:var(--bf-text-3)}
+.q text{font:11.5px var(--bf-font-mono);fill:var(--bf-text-2);text-anchor:middle}
+.q .h text{font:600 13px var(--bf-font-sans);fill:var(--bf-text)}
+</style>
+<div class="bf-card">
+<svg class="q" viewBox="0 0 560 250" role="img" aria-label="Trình tự phân giải DNS và tải trang">
+<marker id="m" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M1 1L6 3 1 5Z" fill="var(--bf-text-2)"/></marker>
+<path class="v" d="M90 46V230M280 46V230M470 46V230"/>
+<path d="M90 86H274"/><path class="r" d="M280 128H96"/>
+<path d="M90 172H464"/><path class="r" d="M470 214H96"/>
+<text x="185" y="79">1. Truy vấn DNS</text><text x="185" y="121">2. Địa chỉ IP</text>
+<text x="375" y="165">3. GET / (HTTPS)</text><text x="375" y="207">4. 200 OK (HTML)</text>
+<rect x="28" y="12" width="124" height="34" rx="6"/><rect x="218" y="12" width="124" height="34" rx="6"/><rect x="408" y="12" width="124" height="34" rx="6"/>
+<g class="h"><text x="90" y="34">Trình duyệt</text><text x="280" y="34">DNS resolver</text><text x="470" y="34">Máy chủ</text></g>
+</svg>
+</div>"""
+
+EXAMPLE_MATRIX = """<style>
+.m{font:12px var(--bf-font-sans)}
+.m i,.m em{font-style:normal;background:var(--bf-surface-2);border:1px solid var(--bf-border)}
+.mx{display:grid;grid-template-columns:48px repeat(5,1fr);gap:4px;text-align:center}
+.mx b{color:var(--bf-text-2);font-weight:600;padding:5px 2px}
+.mx i,.mx em{font-family:var(--bf-font-mono);padding:6px 2px;border-radius:4px;color:var(--bf-text-3)}
+.m em{background:color-mix(in srgb,var(--bf-accent) 24%,var(--bf-surface));color:var(--bf-text);border-color:var(--bf-accent)}
+.ml{display:flex;gap:14px;margin-top:8px;font-size:11.5px;color:var(--bf-text-2)}
+.ml i,.ml em{display:inline-block;width:10px;height:10px;border-radius:2px;vertical-align:middle;margin-right:4px}
+</style>
+<div class="bf-card m">
+<div class="mx" role="grid" aria-label="Mặt nạ chú ý nhân quả 5×5">
+  <b>Q / K</b><b>Tôi</b><b>đọc</b><b>sách</b><b>mỗi</b><b>ngày</b>
+  <b>Tôi</b><em>1</em><i>−∞</i><i>−∞</i><i>−∞</i><i>−∞</i>
+  <b>đọc</b><em>1</em><em>1</em><i>−∞</i><i>−∞</i><i>−∞</i>
+  <b>sách</b><em>1</em><em>1</em><em>1</em><i>−∞</i><i>−∞</i>
+  <b>mỗi</b><em>1</em><em>1</em><em>1</em><em>1</em><i>−∞</i>
+  <b>ngày</b><em>1</em><em>1</em><em>1</em><em>1</em><em>1</em>
+</div>
+<div class="ml"><span><em></em>Được phép (j ≤ i)</span><span><i></i>Bị che (−∞)</span></div>
+</div>"""
 
 _DIAGRAM_RECIPE = (
-    "Topic `diagram` (Architecture, flows, pipelines, comparisons):\n"
-    "- Canvas: inline SVG `viewBox=\"0 0 720 H\"` (1 unit ≈ 1 px; height 300–460/view). "
-    "Wrap in `<div style=\"overflow-x:auto\">` with `svg{min-width:640px;width:100%;height:auto}` so text stays ≥ 11 px.\n"
-    "- No dead space: viewBox height = content bottom + 20; first row starts ≤ 24 units from the top.\n"
-    "- Text (viewBox units, ≥ 11): title 15 / weight 600 / `var(--bf-text)`; "
-    "subtitle 12 / `var(--bf-font-mono)` / `var(--bf-text-2)`; edge label 11.5 mono; "
-    "group label 11 mono italic `var(--bf-text-3)`. Vietnamese-safe (`var(--bf-font-sans)`/`--bf-font-mono`).\n"
-    "- Nodes: pill `rx = height/2`, 170–210 × 64–84 (wider if needed), fill `var(--bf-surface-2)`, stroke `var(--bf-border-strong)` 1.25. "
-    "Focus node: `color-mix(in srgb, var(--bf-accent) 28%, var(--bf-surface))`, stroke `var(--bf-accent)`. Max 7 nodes/view.\n"
-    "- Fit text in nodes: width ≥ (longest line chars × 8.2 for 15 px titles, × 7.4 for 12 px mono subtitles) + 40. "
-    "Keep subtitles ≤ 24 chars; split longer ones into two lines.\n"
-    "- Groups: `<rect rx=\"14\" fill=\"none\" stroke=\"var(--bf-border)\" stroke-dasharray=\"5 4\">`, padding ≥ 16, label top-left.\n"
-    "- Edges: orthogonal/straight paths, ≥ 20 px node clearance; stroke `var(--bf-text-3)` 1.4, "
-    "`stroke-dasharray=\"2 4\"`; `<marker>` arrow filled `var(--bf-text-3)`.\n"
-    "- Edges never cross text: group labels sit top-left; an edge entering a group enters ≥ 28 px right of the label's end, or from another side.\n"
-    "- Edge labels: pill `<rect height=\"20\" rx=\"10\" fill=\"var(--bf-surface)\" stroke=\"var(--bf-border)\">` on path midpoint to mask the line. Short text (`HTTPS :443`, `TCP :5432`).\n"
-    "- Flow motion: `<circle class=\"bf-flow-dot\" r=\"3.2\" fill=\"var(--bf-accent)\">` per edge with "
-    "`<animateMotion dur=\"1.8s\" repeatCount=\"indefinite\" begin=\"{i*0.45}s\"><mpath href=\"#edge-i\"/></animateMotion>` "
-    "in flow order. Add `@media (prefers-reduced-motion: reduce){ .bf-flow-dot{display:none} }`.\n"
-    "- Paint order: groups → edges → flow dots → edge-label pills → nodes, so pills and nodes cover the dots.\n"
-    "- Modes: segmented control above SVG (`role=\"tablist\"`, equal-width, `border-radius:999px`, "
-    "active = 1px `var(--bf-accent)` outline + `var(--bf-text)`, inactive `var(--bf-text-2)`). "
-    "Toggle `<g>` views; persist tab with `bf.state.set({tab})`.\n"
-    "- Steps: clicking a step highlights incoming/outgoing edges (solid `var(--bf-accent)`) and dims the rest to 0.35. "
-    "Detail panel ≤ 3 lines + one `bf.ask(\"Giải thích sâu hơn: …\")` button.\n"
-    "- Theme: only `var(--bf-*)` colours; call `bf.onTheme` only for JS-computed colours."
+    "Topic `diagram`:\n"
+    "- No house style: You choose shapes, layout, direction, sizes and colours; there is no BoxFox house shape. "
+    "Do not default to rounded capsules in a row.\n"
+    "- Pick the layout from the content (mixing is fine):\n"
+    "  * Stacked layers (bottom/top): neural blocks (Transformer, CNN), network/OSI or tech stacks.\n"
+    "  * Sequence (lifelines + horizontal messages): protocols, auth, handshakes, request/response.\n"
+    "  * Grid/matrix: attention weights, causal masks, KV cache growth, state tables.\n"
+    "  * Flow (L→R or T→B, branches/loops): pipelines, algorithms, agent loops.\n"
+    "  * Topology (nested groups): deployments, networks, reachability.\n"
+    "  * Side-by-side columns: 2–4 option comparisons.\n"
+    "  * Timeline: events over time.\n"
+    "- Detail follows the question: general questions get key blocks; detailed requests "
+    "(\"chi tiết\", \"từng layer\", \"đầy đủ\", shapes) show every real component "
+    "(Add & Norm, softmax, residual paths, tensor shapes). No block cap; if crowded, split into tabs, "
+    "zoom-in, or visuals per paragraph.\n"
+    "- Build it the easy way: HTML (flex/grid) for boxes/text; SVG for connectors, curves, arcs, plots; "
+    "or one SVG when geometry matters. Size boxes from content; never clip text.\n"
+    "- Legibility: text ≥ 11 px; `var(--bf-font-sans)`/`--bf-font-mono` (Vietnamese-safe); only `var(--bf-*)` "
+    "colours; no dead space (SVG viewBox height = content bottom + 20); edges never cross text; edge labels mask "
+    "their line. Paint order: groups → edges → labels → nodes. Wrap SVGs > ~640 units in `overflow-x:auto`.\n"
+    "- Colour by meaning, with a legend when it carries meaning. Kinds: `--bf-k-io`, `--bf-k-compute`, "
+    "`--bf-k-transform`, `--bf-k-service`, `--bf-k-store`, `--bf-k-security`; `--bf-accent` for focus.\n"
+    "- Motion only when it explains (direction, order, growth); never every edge. "
+    "Respect `prefers-reduced-motion`; `<animateMotion>` is allowed for a flow dot when direction matters.\n"
+    "- Optional frame helpers: `data-bf-tabs`/`data-bf-views`/`data-bf-view`, `.bf-tile`, `.bf-kpis`, "
+    "`.bf-badge`, `data-status=\"ok|warn|down|off\"`, `data-bf-count`. Steps: click highlights edges, "
+    "shows ≤ 3-line detail + `bf.ask(\"Giải thích sâu hơn: …\")`."
 )
 
 GUIDE_EXAMPLES: dict[str, str] = {
     "gaussian": EXAMPLE_GAUSSIAN,
     "bar_data": EXAMPLE_BAR_DATA,
     "crcl_ladder": EXAMPLE_CRCL_LADDER,
-    "arch_tabs": EXAMPLE_ARCH_TABS,
+    "stack": EXAMPLE_STACK,
+    "sequence": EXAMPLE_SEQUENCE,
+    "matrix": EXAMPLE_MATRIX,
 }
 
 TOPICS: dict[str, str] = {
@@ -326,8 +297,13 @@ TOPICS: dict[str, str] = {
     ),
     "diagram": (
         _DIAGRAM_RECIPE
-        + "\n\nExample (3-mode architecture comparison):\n```html\n"
-        + EXAMPLE_ARCH_TABS
+        + "\n\nExamples show three different layouts. Do not copy their look; pick what fits your content.\n\n"
+        + "Example 1 (HTML vertical stack, bottom to top — TCP/IP):\n```html\n"
+        + EXAMPLE_STACK
+        + "\n```\n\nExample 2 (SVG sequence with lifelines — DNS + HTTPS):\n```html\n"
+        + EXAMPLE_SEQUENCE
+        + "\n```\n\nExample 3 (HTML CSS-grid 5×5 matrix — causal attention mask):\n```html\n"
+        + EXAMPLE_MATRIX
         + "\n```"
     ),
 }

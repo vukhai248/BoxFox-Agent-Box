@@ -10,25 +10,26 @@ from .store import MAX_HEIGHT, MIN_HEIGHT, VisualError, save_visual
 TOOL_NAMES = ("show_visual", "visual_guide")
 
 PROMPT_HINT = (
-    'Use show_visual (read visual_guide first) even without "vẽ" only when prose is hard: '
-    "flow/pipeline/loop, architecture, comparison (2-4 options), timeline, 6+ numbers, or asked. "
-    "Skip short/definitions/code/small lists/tables. "
+    "Explaining a flow/pipeline/loop, architecture, 2-4 option comparison, timeline or 6+ numbers? "
+    'Draw with show_visual (read visual_guide first), even without "vẽ"; never draw ASCII/box-drawing text or mermaid. '
+    "Skip short/definitions/code/small lists. "
     "Place each right after the paragraph it explains, then keep writing; one per hard part, never open with one. "
-    'Keep <=1 short panel; don\'t repeat labels or say "above"/"below"; pass id to update. Never publish externally.'
+    'Don\'t repeat labels or say "above"/"below"; pass id to update. Never publish externally.'
 )
 
 _SHOW_VISUAL_DESCRIPTION = (
     "Render an interactive visual (diagram, chart, math plot, timeline) inline. "
-    'Draw only when prose is hard to follow (even without "vẽ") or when asked: '
+    'Draw when explaining (even without "vẽ") or asked: '
     "(1) flow/pipeline/loop/algorithm; (2) architecture/deployment; "
     "(3) comparison of 2-4 options; (4) timeline; (5) 6 or more numbers. "
-    "Skip short answers, definitions, code-only, small lists/tables, or text-only replies. "
+    "Never draw diagrams as ASCII/box-drawing text or mermaid in chat; use this tool. "
+    "Skip short answers, definitions, code-only, small lists/tables. "
     "Write in order; call show_visual right after the paragraph it explains, then keep writing. "
-    "Use at most one small visual per hard part; parts clear in prose get none. Never open with a visual. "
+    "At most one small visual per hard part; clear prose gets none. Never open with a visual. "
     "Visuals show structure; text explains why/how. "
     'Never repeat labels/steps or say "above", "below", "khung bên dưới". '
     "Inside: diagram/chart + <=1 short detail panel; long tables/prose go in chat. "
-    "Read visual_guide first; pass id for v2+ instead of a new visual; fix lint errors and retry at most twice."
+    "Read visual_guide first; pass id for v2+ (not a new visual); fix lint errors and retry at most twice."
 )
 
 _VISUAL_GUIDE_DESCRIPTION = (

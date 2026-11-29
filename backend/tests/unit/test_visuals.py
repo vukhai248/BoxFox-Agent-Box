@@ -251,7 +251,7 @@ def test_lint_allows_w3c_svg_xmlns_aliases_and_zero_false_positives_on_guide_exa
     assert alias_rep["libs"] == ["chart"]
 
     # Every working example in GUIDE_EXAMPLES must pass with zero errors AND zero warnings.
-    assert set(GUIDE_EXAMPLES) >= {"gaussian", "bar_data", "crcl_ladder", "arch_tabs"}
+    assert set(GUIDE_EXAMPLES) >= {"gaussian", "bar_data", "crcl_ladder", "stack", "sequence", "matrix"}
     for name, code in GUIDE_EXAMPLES.items():
         res = lint_visual(code, title=f"Example: {name}")
         assert res["errors"] == [], f"Example {name!r} had lint errors: {res['errors']}"
@@ -349,45 +349,58 @@ def test_lint_round2_warnings_positive_and_negative():
 
 
 def test_guide_diagram_recipe_and_examples():
-    from agentbox.visuals.guide import EXAMPLE_ARCH_TABS, EXAMPLE_BAR_DATA, TOPICS, _DIAGRAM_RECIPE
+    from agentbox.visuals.guide import (
+        EXAMPLE_BAR_DATA,
+        EXAMPLE_MATRIX,
+        EXAMPLE_SEQUENCE,
+        EXAMPLE_STACK,
+        TOPICS,
+        _DIAGRAM_RECIPE,
+    )
 
-    assert len(_DIAGRAM_RECIPE) <= 2600
-    assert len(EXAMPLE_ARCH_TABS.encode("utf-8")) <= 9 * 1024
-    assert GUIDE_EXAMPLES["arch_tabs"] == EXAMPLE_ARCH_TABS
+    assert len(_DIAGRAM_RECIPE) <= 2200
+    assert len(TOPICS["diagram"]) <= 7000
 
-    rep = lint_visual(EXAMPLE_ARCH_TABS, title="MCP Deployment Modes")
-    assert rep["errors"] == []
-    assert rep["warnings"] == []
-    for token in ("animateMotion", "prefers-reduced-motion", 'role="tablist"', "bf.state.set", 'viewBox="0 0 720'):
-        assert token in EXAMPLE_ARCH_TABS, f"Missing {token!r} in EXAMPLE_ARCH_TABS"
-
-    diagram_topic = TOPICS["diagram"]
-    for token in ("720", "11", "animateMotion"):
-        assert token in diagram_topic, f"Missing {token!r} in diagram topic"
-    for token in ("8.2", "28", "+ 20"):
+    for token in ("Paint order", "+ 20", "11 px", "legend", "reduced-motion", "data-bf-tabs"):
         assert token in _DIAGRAM_RECIPE, f"Missing {token!r} in _DIAGRAM_RECIPE"
+
+    recipe_lower = _DIAGRAM_RECIPE.lower()
+    assert "pill" not in recipe_lower
+    assert "Max 7" not in _DIAGRAM_RECIPE
+    for layout in ("stack", "sequence", "matrix", "topology", "timeline"):
+        assert layout in recipe_lower, f"Missing layout {layout!r} in _DIAGRAM_RECIPE"
+
+    assert "arch_tabs" not in GUIDE_EXAMPLES
+    assert {"stack", "sequence", "matrix"} <= set(GUIDE_EXAMPLES)
+
+    for name, code in (
+        ("stack", EXAMPLE_STACK),
+        ("sequence", EXAMPLE_SEQUENCE),
+        ("matrix", EXAMPLE_MATRIX),
+    ):
+        assert len(code.encode("utf-8")) <= 1500, f"{name} exceeds 1500 bytes"
+        assert "999px" not in code, f"{name} must not use 999px"
+        rep = lint_visual(code, title=f"Diagram Example: {name}")
+        assert rep["errors"] == [], f"{name} lint errors: {rep['errors']}"
+        assert rep["warnings"] == [], f"{name} lint warnings: {rep['warnings']}"
 
     assert re.search(r"maintainAspectRatio\s*:\s*false", EXAMPLE_BAR_DATA)
 
 
 def test_guide_round4_paint_order_and_chart_edges():
-    from agentbox.visuals.guide import EXAMPLE_ARCH_TABS, EXAMPLE_BAR_DATA, TOPICS, _DIAGRAM_RECIPE
+    from agentbox.visuals.guide import EXAMPLE_BAR_DATA, TOPICS, _DIAGRAM_RECIPE
 
     assert "Paint order" in _DIAGRAM_RECIPE
-    assert len(_DIAGRAM_RECIPE) <= 2600
+    assert len(_DIAGRAM_RECIPE) <= 2200
 
     chart_topic = TOPICS["chart"]
     assert "padding" in chart_topic
     assert "clip: false" in chart_topic
     assert "layout: { padding: { top: 8, right: 16 } }" in EXAMPLE_BAR_DATA
 
-    for title, code in (
-        ("MCP Deployment Modes", EXAMPLE_ARCH_TABS),
-        ("Bar Chart Example", EXAMPLE_BAR_DATA),
-    ):
-        rep = lint_visual(code, title=title)
-        assert rep["errors"] == []
-        assert rep["warnings"] == []
+    rep = lint_visual(EXAMPLE_BAR_DATA, title="Bar Chart Example")
+    assert rep["errors"] == []
+    assert rep["warnings"] == []
 
 
 def test_auto_mode_description_and_prompt_hint():
@@ -414,7 +427,10 @@ def test_visual_placement_wording_and_no_fixed_sentence_count():
         assert "right after the paragraph" in lower, f"{label} missing placement phrase"
         assert "never open" in lower, f"{label} missing 'never open'"
         assert '"above"' in lower and '"below"' in lower, f"{label} missing above/below ban"
+        assert "ascii" in lower, f"{label} missing 'ascii'"
+        assert "mermaid" in lower, f"{label} missing 'mermaid'"
 
+    assert "only when" not in PROMPT_HINT.lower()
     assert "Never publish externally" in PROMPT_HINT
     assert "id" in _SHOW_VISUAL_DESCRIPTION
     assert "visual_guide" in _SHOW_VISUAL_DESCRIPTION
@@ -636,14 +652,14 @@ print(json.dumps({"type": "result", "subtype": "success", "result": prompt}))
             await runtime.tasks[sid]
             prompt_on = runtime.store.get(sid)["messages"][-1]["content"]
             # The fake CLI echoes the prompt through json.dumps, so compare an ASCII-only marker.
-            assert "Use show_visual (read visual_guide first)" in prompt_on and "Never publish externally" in prompt_on
+            assert "Explaining a flow/pipeline/loop" in prompt_on and "Never publish externally" in prompt_on
 
             # Visual tools off: PROMPT_HINT is omitted.
             set_visual_mode(runtime.store, sid, "off")
             await runner.submit(sid, {"prompt": "Plot a chart", "route": {"cli": "claude"}})
             await runtime.tasks[sid]
             prompt_off = runtime.store.get(sid)["messages"][-1]["content"]
-            assert "Use show_visual (read visual_guide first)" not in prompt_off
+            assert "Explaining a flow/pipeline/loop" not in prompt_off
         finally:
             await runner.close()
             runtime.store.close()
