@@ -24,6 +24,8 @@ _CORE_RULES = (
     "- `window.bf` bridge: `bf.theme` ('light'|'dark'), `bf.onTheme(cb)` (re-render canvas/D3 colours), "
     "`bf.state.get()` / `bf.state.set(obj)` (<= 16 KB, persists sliders/tabs), `bf.resize(px)` (auto via "
     "ResizeObserver), `bf.ask(text)` (queues a follow-up question for the user; never auto-sends).\n"
+    "- A visual holds the picture; tables, pros/cons and lists go in markdown in your reply (it renders cleaner "
+    "there).\n"
     "- Quality: descriptive title, axis labels with units, visible `<label>` + `<output>` on every range slider, "
     "and always cite the data source under the chart (`<p class=\"bf-source\">Nguồn: ...</p>`)."
 )
@@ -226,7 +228,8 @@ _DIAGRAM_RECIPE = (
     "  * Grid/matrix: attention weights, causal masks, KV cache growth, state tables.\n"
     "  * Flow (L→R or T→B, branches/loops): pipelines, algorithms, agent loops.\n"
     "  * Topology (nested groups): deployments, networks, reachability.\n"
-    "  * Side-by-side columns: 2–4 option comparisons.\n"
+    "  * Side-by-side columns: 2–4 options that differ in structure (text-only pros/cons go in a markdown table "
+    "in chat).\n"
     "  * Timeline: events over time.\n"
     "- Detail follows the question: general questions get key blocks; detailed requests "
     "(\"chi tiết\", \"từng layer\", \"đầy đủ\", shapes) show every real component "

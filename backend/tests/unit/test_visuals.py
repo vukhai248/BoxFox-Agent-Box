@@ -407,14 +407,33 @@ def test_auto_mode_description_and_prompt_hint():
     from agentbox.visuals.tools import PROMPT_HINT, _SHOW_VISUAL_DESCRIPTION
 
     assert 0 < len(_SHOW_VISUAL_DESCRIPTION) <= 900
-    assert 0 < len(PROMPT_HINT) <= 450
+    # The hint rides on every turn of a coding CLI: keep it a short mention of the tool, not a rulebook.
+    assert 0 < len(PROMPT_HINT) <= 260
+
+    desc = _SHOW_VISUAL_DESCRIPTION.lower()
+    for word in ("flow", "architecture", "comparison", "6", "sequence"):
+        assert word in desc, f"description missing {word!r}"
 
     for label, text in (("description", _SHOW_VISUAL_DESCRIPTION), ("hint", PROMPT_HINT)):
         lower = text.lower()
-        assert "flow" in lower, f"{label} missing 'flow'"
-        assert "architecture" in lower, f"{label} missing 'architecture'"
-        assert "compare" in lower or "comparison" in lower, f"{label} missing 'compare'/'comparison'"
-        assert "6" in lower, f"{label} missing '6'"
+        # Offered, not forced: used when words are hard to follow, the user is stuck, or asks.
+        assert "hard to follow" in lower, f"{label} missing 'hard to follow'"
+        assert "stuck" in lower, f"{label} missing 'stuck'"
+        assert "asks" in lower, f"{label} missing 'asks'"
+        assert "markdown" in lower, f"{label} must send tables/text to markdown"
+        assert "tables" in lower, f"{label} must mention tables"
+        for forced in ("draw with show_visual", "draw when explaining", "2-4 option comparison",
+                       "comparison of 2-4", "even if not asked", "asked or not"):
+            assert forced not in lower, f"{label} must not force drawing ({forced!r})"
+
+
+def test_guide_keeps_tables_in_markdown():
+    from agentbox.visuals.guide import get_guide
+
+    core = get_guide()["guide"].lower()
+    assert "markdown" in core and "tables" in core
+    diagram = get_guide(["diagram"])["guide"]
+    assert "text-only pros/cons go in a markdown table" in diagram
 
 
 def test_visual_placement_wording_and_no_fixed_sentence_count():
@@ -424,11 +443,14 @@ def test_visual_placement_wording_and_no_fixed_sentence_count():
         lower = text.lower()
         for forbidden in ("2-4 sentences", "2-4 takeaway", "one inline visual"):
             assert forbidden not in lower, f"{label} must not contain {forbidden!r}"
-        assert "right after the paragraph" in lower, f"{label} missing placement phrase"
-        assert "never open" in lower, f"{label} missing 'never open'"
-        assert '"above"' in lower and '"below"' in lower, f"{label} missing above/below ban"
         assert "ascii" in lower, f"{label} missing 'ascii'"
         assert "mermaid" in lower, f"{label} missing 'mermaid'"
+
+    # Placement rules live in the tool description, read only when the agent draws.
+    desc = _SHOW_VISUAL_DESCRIPTION.lower()
+    assert "right after the paragraph" in desc
+    assert "never open" in desc
+    assert '"above"' in desc and '"below"' in desc
 
     assert "only when" not in PROMPT_HINT.lower()
     assert "Never publish externally" in PROMPT_HINT
@@ -484,6 +506,51 @@ def test_guide_topics_and_tools(tmp_path: Path):
     guide_call = call_visual_tool(store, "s1", "visual_guide", {"topics": ["chart"]})
     assert guide_call["topics"] == ["chart"]
     assert "bf-lib:chart" in guide_call["guide"]
+
+
+def test_show_visual_result_place_marker(tmp_path: Path):
+    store = FakeStore(tmp_path)
+    store.add("s1")
+
+    blocked = call_visual_tool(
+        store,
+        "s1",
+        "show_visual",
+        {"title": "Bad", "code": "<script>fetch('https://evil.test')</script>"},
+    )
+    assert "error" in blocked
+    assert "place" not in blocked
+
+    code = GUIDE_EXAMPLES["gaussian"]
+    created = call_visual_tool(
+        store,
+        "s1",
+        "show_visual",
+        {"title": "Gaussian Interactive", "code": code, "height": 340},
+    )
+    assert "error" not in created
+    vid = created["id"]
+    assert f"[[visual:{vid}]]" in created["place"]
+
+    updated = call_visual_tool(
+        store,
+        "s1",
+        "show_visual",
+        {"id": vid, "title": "Gaussian Interactive v2", "code": code, "height": 360},
+    )
+    assert "error" not in updated
+    assert updated["version"] == 2
+    assert f"[[visual:{vid}]]" in updated["place"]
+
+    second = call_visual_tool(
+        store,
+        "s1",
+        "show_visual",
+        {"title": "Second Visual", "code": code},
+    )
+    assert "error" not in second
+    assert second["id"] == "vis-2"
+    assert "[[visual:vis-2]]" in second["place"]
 
 
 # ------------------------------------------------------------------ gate & exposure
@@ -652,14 +719,14 @@ print(json.dumps({"type": "result", "subtype": "success", "result": prompt}))
             await runtime.tasks[sid]
             prompt_on = runtime.store.get(sid)["messages"][-1]["content"]
             # The fake CLI echoes the prompt through json.dumps, so compare an ASCII-only marker.
-            assert "Explaining a flow/pipeline/loop" in prompt_on and "Never publish externally" in prompt_on
+            assert "BoxFox has show_visual to draw inline" in prompt_on and "Never publish externally" in prompt_on
 
             # Visual tools off: PROMPT_HINT is omitted.
             set_visual_mode(runtime.store, sid, "off")
             await runner.submit(sid, {"prompt": "Plot a chart", "route": {"cli": "claude"}})
             await runtime.tasks[sid]
             prompt_off = runtime.store.get(sid)["messages"][-1]["content"]
-            assert "Explaining a flow/pipeline/loop" not in prompt_off
+            assert "BoxFox has show_visual to draw inline" not in prompt_off
         finally:
             await runner.close()
             runtime.store.close()

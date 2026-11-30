@@ -10,25 +10,22 @@ from .store import MAX_HEIGHT, MIN_HEIGHT, VisualError, save_visual
 TOOL_NAMES = ("show_visual", "visual_guide")
 
 PROMPT_HINT = (
-    "Explaining a flow/pipeline/loop, architecture, 2-4 option comparison, timeline or 6+ numbers? "
-    'Draw with show_visual (read visual_guide first), even without "vẽ"; never draw ASCII/box-drawing text or mermaid. '
-    "Skip short/definitions/code/small lists. "
-    "Place each right after the paragraph it explains, then keep writing; one per hard part, never open with one. "
-    'Don\'t repeat labels or say "above"/"below"; pass id to update. Never publish externally.'
+    "BoxFox has show_visual to draw inline (read visual_guide first). Use it when something is hard to follow "
+    "in words, the user is stuck, or asks for it. Prose, code, tables and lists stay markdown. "
+    "Never draw ASCII/mermaid diagrams. Never publish externally."
 )
 
 _SHOW_VISUAL_DESCRIPTION = (
     "Render an interactive visual (diagram, chart, math plot, timeline) inline. "
-    'Draw when explaining (even without "vẽ") or asked: '
-    "(1) flow/pipeline/loop/algorithm; (2) architecture/deployment; "
-    "(3) comparison of 2-4 options; (4) timeline; (5) 6 or more numbers. "
-    "Never draw diagrams as ASCII/box-drawing text or mermaid in chat; use this tool. "
-    "Skip short answers, definitions, code-only, small lists/tables. "
+    "Optional; use it when something is hard to follow in words, the user is stuck, or asks. Good fits: "
+    "(1) flow/pipeline/loop/algorithm; (2) architecture/deployment; (3) sequence/protocol; "
+    "(4) timeline; (5) 6 or more numbers to chart; (6) a comparison whose options differ in shape or numbers. "
+    "Tables, pros/cons, text comparisons, lists and definitions go in "
+    "markdown in your reply, not as HTML tables or text cards in a visual. "
+    "Never draw diagrams as ASCII/box-drawing text or mermaid in chat. "
     "Write in order; call show_visual right after the paragraph it explains, then keep writing. "
-    "At most one small visual per hard part; clear prose gets none. Never open with a visual. "
-    "Visuals show structure; text explains why/how. "
+    "Never open with a visual. Visuals show structure; text explains why/how. "
     'Never repeat labels/steps or say "above", "below", "khung bên dưới". '
-    "Inside: diagram/chart + <=1 short detail panel; long tables/prose go in chat. "
     "Read visual_guide first; pass id for v2+ (not a new visual); fix lint errors and retry at most twice."
 )
 
@@ -148,6 +145,7 @@ def call(store: Any, sid: str, name: str, arguments: dict[str, Any], *, now: flo
             }
             if "height" in saved:
                 result["height"] = saved["height"]
+            result["place"] = f"Put [[visual:{saved['id']}]] on its own line in your reply where this visual belongs; it renders there."
             return result
         raise VisualError("UNKNOWN_TOOL", f"Unknown tool '{name}'.")
     except VisualError as exc:
