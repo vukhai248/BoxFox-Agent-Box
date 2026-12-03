@@ -376,6 +376,9 @@ def _classify_cli_failure(cli: str, returncode: int | None, failed: bool,
         safe_stderr = [line for line in stderr_lines if not _is_secret_line(line)]
         if safe_stderr:
             return CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {returncode}: {safe_stderr[-1][:DIAG_LINE_MAX]}')
+        safe_events = [line for line in event_error_lines if line and not _is_secret_line(line)]
+        if safe_events:
+            return CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {returncode}: {safe_events[-1][:DIAG_LINE_MAX]}')
         return CliAgentError('CLI_AGENT_EXIT', f'CLI exited with code {returncode}.')
     return CliAgentError('CLI_AGENT_FAILED', 'CLI reported that the turn failed.')
 
