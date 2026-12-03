@@ -1,0 +1,79 @@
+{
+  "cli": "opencode",
+  "version": null,
+  "commands": [
+    {
+      "name": "clear",
+      "description": "Clear the current conversation in the terminal UI",
+      "run": "terminal"
+    },
+    {
+      "name": "compact",
+      "description": "Summarize conversation history to free context space (also /summarize)",
+      "run": "prompt"
+    },
+    {
+      "name": "exit",
+      "description": "Exit the interactive OpenCode CLI session",
+      "run": "terminal"
+    },
+    {
+      "name": "export",
+      "description": "Export the current conversation transcript",
+      "argumentHint": "[filename]",
+      "run": "terminal"
+    },
+    {
+      "name": "help",
+      "description": "Show OpenCode built-in commands help",
+      "run": "terminal"
+    },
+    {
+      "name": "init",
+      "description": "Generate or update AGENTS.md for this repository",
+      "run": "prompt"
+    },
+    {
+      "name": "models",
+      "description": "List or switch available OpenCode models",
+      "run": "terminal"
+    },
+    {
+      "name": "new",
+      "description": "Start a new conversation in the terminal UI",
+      "run": "terminal"
+    },
+    {
+      "name": "redo",
+      "description": "Redo the previously undone conversation step",
+      "run": "terminal"
+    },
+    {
+      "name": "resume",
+      "description": "Resume a previous OpenCode session",
+      "argumentHint": "[session]",
+      "run": "terminal"
+    },
+    {
+      "name": "review",
+      "description": "Review uncommitted changes or a branch",
+      "argumentHint": "[target]",
+      "run": "prompt"
+    },
+    {
+      "name": "sessions",
+      "description": "Browse and switch between saved sessions",
+      "run": "terminal"
+    },
+    {
+      "name": "share",
+      "description": "Share a link to the current conversation",
+      "run": "terminal"
+    },
+    {
+      "name": "undo",
+      "description": "Undo the last message and its file edits",
+      "run": "terminal"
+    }
+  ]
+}

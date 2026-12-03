@@ -1,0 +1,85 @@
+{
+  "cli": "codex",
+  "version": null,
+  "commands": [
+    {
+      "name": "approvals",
+      "description": "Configure command approval policy",
+      "run": "terminal"
+    },
+    {
+      "name": "compact",
+      "description": "Summarize conversation history to free context space",
+      "run": "terminal"
+    },
+    {
+      "name": "diff",
+      "description": "View uncommitted code changes",
+      "run": "mapped",
+      "mappedTo": "diff"
+    },
+    {
+      "name": "init",
+      "description": "Generate a starter AGENTS.md for this repository",
+      "run": "terminal"
+    },
+    {
+      "name": "logout",
+      "description": "Sign out of your Codex account",
+      "run": "terminal"
+    },
+    {
+      "name": "mcp",
+      "description": "View and manage configured MCP servers",
+      "run": "terminal"
+    },
+    {
+      "name": "mention",
+      "description": "Attach a file to the current prompt",
+      "argumentHint": "<path>",
+      "run": "terminal"
+    },
+    {
+      "name": "model",
+      "description": "Switch the active Codex model",
+      "argumentHint": "[model]",
+      "run": "mapped",
+      "mappedTo": "model"
+    },
+    {
+      "name": "new",
+      "description": "Clear conversation and start a fresh task",
+      "run": "mapped",
+      "mappedTo": "new-task"
+    },
+    {
+      "name": "permissions",
+      "description": "Change tool approval and permission mode",
+      "run": "mapped",
+      "mappedTo": "permissions"
+    },
+    {
+      "name": "quit",
+      "description": "Exit the interactive Codex CLI session",
+      "run": "terminal"
+    },
+    {
+      "name": "resume",
+      "description": "Resume a previous Codex session",
+      "argumentHint": "[session]",
+      "run": "mapped",
+      "mappedTo": "resume"
+    },
+    {
+      "name": "review",
+      "description": "Review uncommitted changes or a branch",
+      "argumentHint": "[target]",
+      "run": "terminal"
+    },
+    {
+      "name": "status",
+      "description": "Show Codex session, model, and usage status",
+      "run": "terminal"
+    }
+  ]
+}

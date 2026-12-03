@@ -89,6 +89,7 @@ CARRY_REPLY_MAX_CHARS = 200
 CARRY_PREFIX = 'Since your last turn (separate quick edits):'
 STDERR_TAIL_LIMIT = 20
 DIAG_LINE_MAX = 200
+AT_MENTION_MAX_FILES = 20
 
 _DESIGN_NOTE_BLOCK_RE = re.compile(r'<design-note(?=\s|>)([^>]*)>\n?([\s\S]*?)\n?</design-note>')
 _CHAT_QUOTE_TAG_RE = re.compile(r'<chat-quote(?=\s|>)')
@@ -104,6 +105,83 @@ _QUOTA_LINE_RE = re.compile(
     r'|hit your limit|limit reached|try again at',
     re.I,
 )
+_AT_MENTION_RE = re.compile(r'(?:^|(?<=[\s(\[{,:;]))@(?:"([^"\r\n]+)"|([^\s"\'<>]+))')
+
+
+def _resolve_project_file(root: Path, token: str) -> Path | None:
+    text = token.strip()
+    if not text or any(ord(ch) < 32 for ch in text):
+        return None
+    if text[:2] in ('\\\\', '//', '\\/', '/\\'):
+        return None
+    normalized = text.replace('\\', '/')
+    raw_path = Path(text)
+    if raw_path.is_absolute() or raw_path.drive or normalized.startswith('/'):
+        return None
+    candidate = root / normalized
+    from ..api.project_workspace import lexically_inside
+    if not lexically_inside(root, candidate):
+        return None
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return None
+    if resolved == root or not resolved.is_relative_to(root) or not resolved.is_file():
+        return None
+    return resolved
+
+
+def resolve_at_mentions(prompt: str, project_dir: Path | str, *, max_files: int = AT_MENTION_MAX_FILES) -> list[Path]:
+    """Extract `@relpath` and `@"rel path"` tokens that resolve to existing files inside `project_dir`."""
+    if not isinstance(prompt, str) or '@' not in prompt or not project_dir:
+        return []
+    try:
+        root = Path(project_dir).resolve()
+    except OSError:
+        return []
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    seen: set[str] = set()
+    for match in _AT_MENTION_RE.finditer(prompt):
+        if len(found) >= max_files:
+            break
+        quoted, unquoted = match.group(1), match.group(2)
+        if quoted is not None:
+            trials: tuple[str, ...] = (quoted,)
+        else:
+            stripped_punct = unquoted.rstrip('.,:;!?')
+            stripped_close = stripped_punct.rstrip(')]}')
+            trials = (unquoted, stripped_punct, stripped_close)
+        resolved = None
+        for candidate in trials:
+            if not candidate:
+                continue
+            resolved = _resolve_project_file(root, candidate)
+            if resolved is not None:
+                break
+        if resolved is None:
+            continue
+        key = os.path.normcase(str(resolved))
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append(resolved)
+    return found
+
+
+def format_codex_at_mentions(prompt: str, project_dir: Path | str, *, max_files: int = AT_MENTION_MAX_FILES) -> str:
+    """Build the appended 'Referenced files:' block for Codex turns, or '' when none resolve."""
+    files = resolve_at_mentions(prompt, project_dir, max_files=max_files)
+    if not files:
+        return ''
+    return '\n\nReferenced files:\n' + '\n'.join(f'- {path}' for path in files)
+
+
+def append_codex_at_mentions(prompt: str, project_dir: Path | str, *, max_files: int = AT_MENTION_MAX_FILES) -> str:
+    """Return `prompt` with the Codex 'Referenced files:' block appended when `@path` tokens resolve."""
+    block = format_codex_at_mentions(prompt, project_dir, max_files=max_files)
+    return prompt + block if block else prompt
 
 
 def _collapse_ws(text: str) -> str:
@@ -555,24 +633,28 @@ class CliRunner:
             if (state.get('sessionPrModes') or {}).get(route['cli'], False) != bool(config.get('prMode')):
                 resume = None
             try:
-                from .commands import is_cli_slash_command
+                from .commands import expand_codex_prompt_with_status, is_cli_slash_command
                 from ..design_mock.gate import canvas_level as _canvas_level, record_canvas_level as _record_canvas_level
                 from ..visuals.gate import visual_tools_enabled as _visual_tools_enabled
-                slash_turn = is_cli_slash_command(prompt)
-                design_slash = isinstance(prompt, str) and bool(prompt.lstrip().lower().startswith('/design') and (
+                effective_prompt = prompt
+                codex_expanded = False
+                if route['cli'] == 'codex':
+                    effective_prompt, codex_expanded = expand_codex_prompt_with_status(prompt)
+                slash_turn = (not codex_expanded) and is_cli_slash_command(effective_prompt)
+                design_slash = (not codex_expanded) and isinstance(prompt, str) and bool(prompt.lstrip().lower().startswith('/design') and (
                     len(prompt.lstrip()) == 7 or prompt.lstrip()[7].isspace()
                 ))
-                quick_turn = (not slash_turn) and is_quick_canvas_turn(self.runtime.store, sid, prompt)
+                quick_turn = (not slash_turn) and is_quick_canvas_turn(self.runtime.store, sid, effective_prompt)
                 if quick_turn:
                     resume = None
                 canvas_turn_level = (
                     'full' if quick_turn
-                    else ('off' if (slash_turn and not design_slash) else _canvas_level(self.runtime.store, sid, prompt))
+                    else ('off' if (slash_turn and not design_slash) else _canvas_level(self.runtime.store, sid, effective_prompt))
                 )
                 visual_tools_on = (
                     (not slash_turn)
                     and (not quick_turn)
-                    and _visual_tools_enabled(self.runtime.store, sid, prompt)
+                    and _visual_tools_enabled(self.runtime.store, sid, effective_prompt)
                 )
                 pr_mode = bool(config.get('prMode') or (config.get('delegation') or {}).get('worktree'))
                 add_dirs = [] if pr_mode else self._extra_dirs(sid, config, cwd)
@@ -581,19 +663,21 @@ class CliRunner:
                                               pr_mode=pr_mode, add_dirs=add_dirs)
                 carry_used = False
                 if slash_turn:
-                    turn_prompt = prompt.lstrip()
+                    turn_prompt = effective_prompt.lstrip()
                 elif quick_turn:
                     quick_header = build_quick_canvas_header(self.runtime.store, sid, cwd)
-                    memo = build_owner_memo(session.get('messages'), prompt)
-                    turn_prompt = (f'{quick_header}\n\n{memo}\n\n{prompt}' if memo
-                                   else f'{quick_header}\n\n{prompt}')
+                    memo = build_owner_memo(session.get('messages'), effective_prompt)
+                    turn_prompt = (f'{quick_header}\n\n{memo}\n\n{effective_prompt}' if memo
+                                   else f'{quick_header}\n\n{effective_prompt}')
                 else:
                     carry = [line for line in (state.get('carry') or []) if isinstance(line, str) and line.strip()]
                     if carry:
-                        turn_prompt = f'{CARRY_PREFIX}\n' + '\n'.join(carry) + f'\n\n{prompt}'
+                        turn_prompt = f'{CARRY_PREFIX}\n' + '\n'.join(carry) + f'\n\n{effective_prompt}'
                         carry_used = True
                     else:
-                        turn_prompt = prompt
+                        turn_prompt = effective_prompt
+                if route['cli'] == 'codex':
+                    turn_prompt += format_codex_at_mentions(effective_prompt, cwd)
                 hints_parts: list[str] = []
                 if not slash_turn:
                     from ..delegation.mcp_bridge import supports_mcp

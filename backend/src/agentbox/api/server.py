@@ -840,6 +840,7 @@ def create_app(runtime):
     from .routes_visuals import register as register_visuals; register_visuals(app, runtime, hub)
     from . import routes_storage
     routes_storage.register(app, runtime)
+    from .routes_mentions import register as register_mentions; register_mentions(app, runtime)
 
     async def start_cli_jobs(app):
         await routes_cli_agents.runner_for(runtime).start()

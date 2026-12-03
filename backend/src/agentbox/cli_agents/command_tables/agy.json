@@ -1,0 +1,112 @@
+{
+  "cli": "agy",
+  "version": null,
+  "commands": [
+    {
+      "name": "boost",
+      "description": "Run deep multi-perspective planning and verification",
+      "argumentHint": "[task]",
+      "run": "prompt"
+    },
+    {
+      "name": "browser",
+      "description": "Browse the web or interact with a web application",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "clear",
+      "description": "Clear the current conversation history",
+      "run": "terminal"
+    },
+    {
+      "name": "codesearch",
+      "description": "Search code interactively in the terminal UI",
+      "argumentHint": "[query]",
+      "run": "terminal"
+    },
+    {
+      "name": "compact",
+      "description": "Summarize conversation history to free context space",
+      "argumentHint": "[instructions]",
+      "run": "prompt"
+    },
+    {
+      "name": "config",
+      "description": "Open Antigravity configuration",
+      "run": "terminal"
+    },
+    {
+      "name": "context",
+      "description": "Inspect current context usage in the terminal UI",
+      "run": "terminal"
+    },
+    {
+      "name": "exit",
+      "description": "Exit the interactive Antigravity CLI session",
+      "run": "terminal"
+    },
+    {
+      "name": "fast",
+      "description": "Toggle or run in fast response mode",
+      "argumentHint": "[request]",
+      "run": "prompt"
+    },
+    {
+      "name": "goal",
+      "description": "Run thoroughly until the stated goal is completed",
+      "argumentHint": "<goal>",
+      "run": "prompt"
+    },
+    {
+      "name": "grill-me",
+      "description": "Refine a plan through an interactive Q&A interview",
+      "argumentHint": "[topic]",
+      "run": "prompt"
+    },
+    {
+      "name": "help",
+      "description": "Show Antigravity CLI commands help",
+      "run": "terminal"
+    },
+    {
+      "name": "learn",
+      "description": "Save a correction or workflow pattern for future tasks",
+      "argumentHint": "[lesson]",
+      "run": "prompt"
+    },
+    {
+      "name": "new",
+      "description": "Start a new conversation in the terminal UI",
+      "run": "terminal"
+    },
+    {
+      "name": "permissions",
+      "description": "View or change tool permission settings",
+      "run": "terminal"
+    },
+    {
+      "name": "plan",
+      "description": "Create a step-by-step plan before executing changes",
+      "argumentHint": "[task]",
+      "run": "prompt"
+    },
+    {
+      "name": "schedule",
+      "description": "Schedule a one-time timer or recurring task",
+      "argumentHint": "<schedule>",
+      "run": "prompt"
+    },
+    {
+      "name": "settings",
+      "description": "Open Antigravity settings",
+      "run": "terminal"
+    },
+    {
+      "name": "teamwork",
+      "description": "Coordinate a team of autonomous agents on a large task",
+      "argumentHint": "<task>",
+      "run": "prompt"
+    }
+  ]
+}
