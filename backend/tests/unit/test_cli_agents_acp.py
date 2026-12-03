@@ -434,7 +434,10 @@ for raw in sys.stdin:
         continue
     method, p, i = m['method'], m.get('params') or {}, m.get('id')
     if method == 'initialize':
-        send({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': {'loadSession': True}}})
+        caps = {'loadSession': True}
+        if os.environ.get('FAKE_EMBEDDED_CONTEXT') == '1':
+            caps['promptCapabilities'] = {'embeddedContext': True}
+        send({'jsonrpc': '2.0', 'id': i, 'result': {'protocolVersion': 1, 'agentCapabilities': caps}})
     elif method in ('session/new', 'session/load'):
         accept_mcp(p)
         if method == 'session/load':
@@ -511,3 +514,214 @@ def test_runner_and_shim_carry_non_ascii_text_both_ways(tmp_path, monkeypatch):
             await runner.close()
             runtime.store.close()
     asyncio.run(scenario())
+
+
+def test_acp_sends_resource_links_for_at_mentions_and_skips_slash_turns(tmp_path, monkeypatch):
+    a_py = tmp_path / 'a.py'
+    a_py.write_bytes(b'x = 1\n')
+    (tmp_path / 'My Docs').mkdir()
+    doc_md = tmp_path / 'My Docs' / 'b c.md'
+    doc_md.write_bytes(b'# Title\n')
+    log = tmp_path / 'acp.log'
+    monkeypatch.setenv('FAKE_LOG', str(log))
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, FAKE_ACP_AGENT)
+        route = {'cli': 'agy', 'modelId': 'gemini-3.8-flash', 'effort': 'medium'}
+        try:
+            await runner.submit(sid, {'prompt': 'see @a.py and @"My Docs/b c.md"', 'route': route})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'completed', runtime.store.events(sid)[-1]
+
+            await runner.submit(sid, {'prompt': '/compact @a.py', 'route': route})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'completed', runtime.store.events(sid)[-1]
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+    sent = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    prompts = [m['params']['prompt'] for m in sent if m['method'] == 'session/prompt']
+    assert len(prompts) == 2
+
+    blocks = prompts[0]
+    assert len(blocks) == 3
+    assert blocks[0]['type'] == 'text'
+    assert blocks[0]['text'].startswith('see @a.py and @"My Docs/b c.md"')
+    assert blocks[1]['type'] == 'resource_link'
+    assert blocks[1]['uri'] == a_py.resolve().as_uri()
+    assert blocks[1]['name'] == 'a.py'
+    assert blocks[1]['size'] == 6
+    assert isinstance(blocks[1].get('mimeType'), str) and '/' in blocks[1]['mimeType']
+    assert blocks[2]['type'] == 'resource_link'
+    assert blocks[2]['uri'] == doc_md.resolve().as_uri()
+    assert 'My%20Docs/b%20c.md' in blocks[2]['uri']
+    assert blocks[2]['name'] == 'b c.md'
+    assert blocks[2]['size'] == 8
+    assert isinstance(blocks[2].get('mimeType'), str) and '/' in blocks[2]['mimeType']
+
+    assert prompts[1] == [{'type': 'text', 'text': '/compact @a.py'}]
+
+
+def test_acp_embeds_resources_when_embedded_context_supported(tmp_path, monkeypatch):
+    a_py = tmp_path / 'a.py'
+    a_py.write_bytes(b'x = 1\n')
+    (tmp_path / 'My Docs').mkdir()
+    doc_md = tmp_path / 'My Docs' / 'b c.md'
+    doc_md.write_bytes(b'# Title\n')
+    log = tmp_path / 'acp.log'
+    monkeypatch.setenv('FAKE_LOG', str(log))
+    monkeypatch.setenv('FAKE_EMBEDDED_CONTEXT', '1')
+
+    async def scenario():
+        runner, runtime, sid = setup_runner(tmp_path, FAKE_ACP_AGENT)
+        route = {'cli': 'agy', 'modelId': 'gemini-3.8-flash', 'effort': 'medium'}
+        try:
+            await runner.submit(sid, {'prompt': 'see @a.py and @"My Docs/b c.md"', 'route': route})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'completed', runtime.store.events(sid)[-1]
+
+            await runner.submit(sid, {'prompt': '/compact @a.py', 'route': route})
+            await runtime.tasks[sid]
+            assert runtime.store.get(sid)['status'] == 'completed', runtime.store.events(sid)[-1]
+        finally:
+            await runner.close()
+            runtime.store.close()
+    asyncio.run(scenario())
+
+    sent = [json.loads(line) for line in log.read_text(encoding='utf-8').splitlines()]
+    prompts = [m['params']['prompt'] for m in sent if m['method'] == 'session/prompt']
+    assert len(prompts) == 2
+
+    blocks = prompts[0]
+    assert len(blocks) == 3
+    assert blocks[0]['type'] == 'text'
+    assert blocks[0]['text'].startswith('see @a.py and @"My Docs/b c.md"')
+    assert blocks[1]['type'] == 'resource'
+    assert blocks[1]['resource']['uri'] == a_py.resolve().as_uri()
+    assert blocks[1]['resource']['text'] == 'x = 1\n'
+    assert isinstance(blocks[1]['resource'].get('mimeType'), str) and '/' in blocks[1]['resource']['mimeType']
+    assert blocks[2]['type'] == 'resource'
+    assert blocks[2]['resource']['uri'] == doc_md.resolve().as_uri()
+    assert 'My%20Docs/b%20c.md' in blocks[2]['resource']['uri']
+    assert blocks[2]['resource']['text'] == '# Title\n'
+    assert isinstance(blocks[2]['resource'].get('mimeType'), str) and '/' in blocks[2]['resource']['mimeType']
+
+    assert prompts[1] == [{'type': 'text', 'text': '/compact @a.py'}]
+
+
+def test_acp_shim_main_prompt_blocks_and_error_fallback(tmp_path, monkeypatch):
+    import io
+
+    a_py = tmp_path / 'a.py'
+    a_py.write_bytes(b'x = 1\n')
+    (tmp_path / 'My Docs').mkdir()
+    doc_md = tmp_path / 'My Docs' / 'b c.md'
+    doc_md.write_bytes(b'# Title\n')
+
+    captured = []
+    capabilities = {}
+
+    class RecordingAgent:
+        def __init__(self, command, cwd, config):
+            self.cwd = cwd
+
+        def request(self, method, params, timeout=None):
+            captured.append((method, params))
+            if method == 'initialize':
+                return {'agentCapabilities': dict(capabilities)}
+            if method == 'session/new':
+                return {'sessionId': 's1'}
+            if method == 'session/prompt':
+                return {'stopReason': 'end_turn'}
+            return {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv('BOXFOX_ACP', json.dumps({'cwd': str(tmp_path)}))
+    monkeypatch.delenv('BOXFOX_ACP_MCP', raising=False)
+    monkeypatch.setattr(acp_shim, 'Agent', RecordingAgent)
+    monkeypatch.setattr(acp_shim, 'emit', lambda value: None)
+
+    text = 'see @a.py and @"My Docs/b c.md"'
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO(text))
+    assert acp_shim.main(['shim', '--', 'fake-agent']) == 0
+    prompt_blocks = next(p['prompt'] for m, p in captured if m == 'session/prompt')
+    assert len(prompt_blocks) == 3
+    assert prompt_blocks[0] == {'type': 'text', 'text': text}
+    assert [b['type'] for b in prompt_blocks[1:]] == ['resource_link', 'resource_link']
+    assert [b['name'] for b in prompt_blocks[1:]] == ['a.py', 'b c.md']
+
+    captured.clear()
+    capabilities['promptCapabilities'] = {'embeddedContext': True}
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO(text))
+    assert acp_shim.main(['shim', '--', 'fake-agent']) == 0
+    embedded_blocks = next(p['prompt'] for m, p in captured if m == 'session/prompt')
+    assert len(embedded_blocks) == 3
+    assert embedded_blocks[0] == {'type': 'text', 'text': text}
+    assert [b['type'] for b in embedded_blocks[1:]] == ['resource', 'resource']
+    assert [b['resource']['text'] for b in embedded_blocks[1:]] == ['x = 1\n', '# Title\n']
+
+    captured.clear()
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO('/compact @a.py'))
+    assert acp_shim.main(['shim', '--', 'fake-agent']) == 0
+    slash_blocks = next(p['prompt'] for m, p in captured if m == 'session/prompt')
+    assert slash_blocks == [{'type': 'text', 'text': '/compact @a.py'}]
+
+    captured.clear()
+
+    def boom(prompt, cwd, **kwargs):
+        raise RuntimeError('broken resolver')
+
+    monkeypatch.setattr(acp_shim, 'prompt_resource_blocks', boom)
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO('see @a.py'))
+    assert acp_shim.main(['shim', '--', 'fake-agent']) == 0
+    fallback_blocks = next(p['prompt'] for m, p in captured if m == 'session/prompt')
+    assert fallback_blocks == [{'type': 'text', 'text': 'see @a.py'}]
+
+
+@pytest.mark.parametrize('attempt_caps, expected_type', [
+    ([{}, {'promptCapabilities': {'embeddedContext': True}}], 'resource'),
+    ([{'promptCapabilities': {'embeddedContext': True}}, {}], 'resource_link'),
+])
+def test_acp_shim_uses_capabilities_from_final_session_attempt(tmp_path, monkeypatch, attempt_caps, expected_type):
+    import io
+
+    a_py = tmp_path / 'a.py'
+    a_py.write_bytes(b'x = 1\n')
+
+    captured = []
+    caps_iter = iter(attempt_caps)
+    wait_iter = iter([False, True])
+
+    class RecordingAgent:
+        def __init__(self, command, cwd, config):
+            self.cwd = cwd
+
+        def request(self, method, params, timeout=None):
+            captured.append((method, params))
+            if method == 'initialize':
+                return {'agentCapabilities': next(caps_iter)}
+            if method == 'session/new':
+                return {'sessionId': 's1'}
+            if method == 'session/prompt':
+                return {'stopReason': 'end_turn'}
+            return {}
+
+        def close(self):
+            pass
+
+    monkeypatch.setenv('BOXFOX_ACP', json.dumps({'cwd': str(tmp_path)}))
+    monkeypatch.setenv('BOXFOX_ACP_MCP', json.dumps([{'name': 'boxfox'}]))
+    monkeypatch.setattr(acp_shim, 'Agent', RecordingAgent)
+    monkeypatch.setattr(acp_shim, 'wait_for_mcp', lambda *args, **kwargs: next(wait_iter))
+    monkeypatch.setattr(acp_shim, 'emit', lambda value: None)
+    monkeypatch.setattr(acp_shim.sys, 'stdin', io.StringIO('see @a.py'))
+
+    assert acp_shim.main(['shim', '--', 'fake-agent']) == 0
+    prompt_blocks = next(p['prompt'] for m, p in captured if m == 'session/prompt')
+    assert len(prompt_blocks) == 2
+    assert prompt_blocks[0] == {'type': 'text', 'text': 'see @a.py'}
+    assert prompt_blocks[1]['type'] == expected_type

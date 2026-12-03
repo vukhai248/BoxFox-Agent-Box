@@ -16,6 +16,12 @@ import time
 from pathlib import Path
 
 from .adapters import get_adapter
+from .at_mentions import (
+    AT_MENTION_MAX_FILES,
+    _AT_MENTION_RE,
+    _resolve_project_file,
+    resolve_at_mentions,
+)
 from .process import terminate_tree
 
 
@@ -89,7 +95,6 @@ CARRY_REPLY_MAX_CHARS = 200
 CARRY_PREFIX = 'Since your last turn (separate quick edits):'
 STDERR_TAIL_LIMIT = 20
 DIAG_LINE_MAX = 200
-AT_MENTION_MAX_FILES = 20
 
 _DESIGN_NOTE_BLOCK_RE = re.compile(r'<design-note(?=\s|>)([^>]*)>\n?([\s\S]*?)\n?</design-note>')
 _CHAT_QUOTE_TAG_RE = re.compile(r'<chat-quote(?=\s|>)')
@@ -105,69 +110,6 @@ _QUOTA_LINE_RE = re.compile(
     r'|hit your limit|limit reached|try again at',
     re.I,
 )
-_AT_MENTION_RE = re.compile(r'(?:^|(?<=[\s(\[{,:;]))@(?:"([^"\r\n]+)"|([^\s"\'<>]+))')
-
-
-def _resolve_project_file(root: Path, token: str) -> Path | None:
-    text = token.strip()
-    if not text or any(ord(ch) < 32 for ch in text):
-        return None
-    if text[:2] in ('\\\\', '//', '\\/', '/\\'):
-        return None
-    normalized = text.replace('\\', '/')
-    raw_path = Path(text)
-    if raw_path.is_absolute() or raw_path.drive or normalized.startswith('/'):
-        return None
-    candidate = root / normalized
-    from ..api.project_workspace import lexically_inside
-    if not lexically_inside(root, candidate):
-        return None
-    try:
-        resolved = candidate.resolve()
-    except OSError:
-        return None
-    if resolved == root or not resolved.is_relative_to(root) or not resolved.is_file():
-        return None
-    return resolved
-
-
-def resolve_at_mentions(prompt: str, project_dir: Path | str, *, max_files: int = AT_MENTION_MAX_FILES) -> list[Path]:
-    """Extract `@relpath` and `@"rel path"` tokens that resolve to existing files inside `project_dir`."""
-    if not isinstance(prompt, str) or '@' not in prompt or not project_dir:
-        return []
-    try:
-        root = Path(project_dir).resolve()
-    except OSError:
-        return []
-    if not root.is_dir():
-        return []
-    found: list[Path] = []
-    seen: set[str] = set()
-    for match in _AT_MENTION_RE.finditer(prompt):
-        if len(found) >= max_files:
-            break
-        quoted, unquoted = match.group(1), match.group(2)
-        if quoted is not None:
-            trials: tuple[str, ...] = (quoted,)
-        else:
-            stripped_punct = unquoted.rstrip('.,:;!?')
-            stripped_close = stripped_punct.rstrip(')]}')
-            trials = (unquoted, stripped_punct, stripped_close)
-        resolved = None
-        for candidate in trials:
-            if not candidate:
-                continue
-            resolved = _resolve_project_file(root, candidate)
-            if resolved is not None:
-                break
-        if resolved is None:
-            continue
-        key = os.path.normcase(str(resolved))
-        if key in seen:
-            continue
-        seen.add(key)
-        found.append(resolved)
-    return found
 
 
 def format_codex_at_mentions(prompt: str, project_dir: Path | str, *, max_files: int = AT_MENTION_MAX_FILES) -> str:

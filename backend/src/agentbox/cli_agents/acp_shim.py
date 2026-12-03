@@ -34,6 +34,11 @@ import tempfile
 import threading
 import time
 
+try:
+    from .at_mentions import prompt_resource_blocks
+except ImportError:
+    from at_mentions import prompt_resource_blocks
+
 READ_KINDS = {'read', 'search', 'think', 'fetch'}
 
 
@@ -353,6 +358,16 @@ def list_levels(command, cwd):
         agent.close()
 
 
+def _prompt_blocks(prompt, cwd, embed=False):
+    blocks = [{'type': 'text', 'text': prompt}]
+    if isinstance(prompt, str) and not prompt.lstrip().startswith('/'):
+        try:
+            blocks.extend(prompt_resource_blocks(prompt, cwd, embed=embed))
+        except Exception:
+            pass
+    return blocks
+
+
 def main(argv):
     utf8_stdio()
     if '--levels' in argv and '--' in argv:
@@ -382,6 +397,7 @@ def main(argv):
     receipts = tempfile.TemporaryDirectory(prefix='boxfox-acp-')
     try:
         needs_mcp = any(s.get('name') == 'boxfox' for s in servers)
+        capabilities = {}
         for attempt in range(2 if needs_mcp else 1):
             receipt = Path(receipts.name) / f'{attempt}.json'
             turn_servers = [dict(s) for s in servers]
@@ -397,7 +413,8 @@ def main(argv):
                 'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False}, 'terminal': False},
                 'clientInfo': {'name': 'boxfox', 'version': '1'},
             })
-            capabilities = init.get('agentCapabilities') or {}
+            raw_capabilities = init.get('agentCapabilities') if isinstance(init, dict) else None
+            capabilities = raw_capabilities if isinstance(raw_capabilities, dict) else {}
             session, sid = None, None
             resume = config.get('resume')
             if resume and capabilities.get('loadSession'):
@@ -432,7 +449,9 @@ def main(argv):
                 'sessionUpdate': 'available_commands_update',
                 'availableCommands': session['availableCommands'],
             }})
-        reply = agent.request('session/prompt', {'sessionId': sid, 'prompt': [{'type': 'text', 'text': prompt}]}, timeout=None)
+        prompt_capabilities = capabilities.get('promptCapabilities')
+        embed = bool(prompt_capabilities.get('embeddedContext')) if isinstance(prompt_capabilities, dict) else False
+        reply = agent.request('session/prompt', {'sessionId': sid, 'prompt': _prompt_blocks(prompt, cwd, embed=embed)}, timeout=None)
         usage = reply.get('usage') or (reply.get('_meta') or {}).get('usage')
         emit({'type': 'done', 'stopReason': reply.get('stopReason'), **({'usage': usage} if isinstance(usage, dict) else {})})
         return 0
